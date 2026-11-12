@@ -18,7 +18,7 @@
 | **Routing & ETA** | **HERE Routing v8** (`HERE_API_KEY`, same key as Geocoding) | Road distance/time for auto-plan sequencing (`/v8/matrix`, traffic-unaware) and live truck → next-stop ETA (`/v8/routes`, traffic-aware). **HGV routing** — `transportMode=truck` with gross weight, height, length and ADR class, so a route respects the 4.0 m bridge and the weight limit. The live ETA uses the assigned truck; auto-plan runs before assignment and uses a fleet default. Every consumer falls back to great-circle distance when unconfigured or on failure. |
 | **Basemap** | **HERE Maps API for JavaScript** (`NEXT_PUBLIC_HERE_MAPS_API_KEY`) | Road basemap under the Live Fleet Map and the auto-plan review. A **separate, domain-restricted** key from `HERE_API_KEY`: it authenticates in the browser and cannot be proxied, so it must not be one that also authorises billable geocoding and routing. Unset → both fall back to the schematic SVG projection, still drawn to true scale. |
 | **Communications** | **WhatsApp** (Meta Cloud API) | The only messaging channel, called directly — no gateway. `POST graph.facebook.com/<ver>/<phone-number-id>/messages`, Bearer token. A business opens a conversation only with an approved template; free text works only inside 24 h of the recipient writing in. |
-| **Telematics / GPS** | **Verizon Connect Reveal** (formerly Fleetmatics) | EU tenant `fim.eu.fleetmatics.com`. GPS webhook push into `/api/webhooks/gps` (Basic auth we set). RAD REST pull is fallback only — no fleet-wide endpoint, and Verizon caps polling at one call per vehicle every 3–5 minutes. |
+| **Telematics / GPS** | **Geotab (MyGeotab)** | JSON-RPC at `https://<server>/apiv1`, signed in as a MyGeotab user (database + username + password → a 14-day session, stored and reused). No push feed: Vercel Cron polls `/api/cron/gps` every minute, and one `Get DeviceStatusInfo` call returns the whole fleet. Replaced Verizon Connect Reveal in November 2026. |
 | **Tachograph** | **Smart tachograph API** | Reg. (EU) 165/2014. Driver cards and duty time, feeding the Reg. 561/2006 counters on `drivers`. Deliberately separate from the GPS feed — position is not duty. |
 | **Customs** | **Declaration provider** *(not chosen)* | Export/import declarations for GB movements and Windsor Framework lanes for Northern Ireland. |
 
@@ -50,11 +50,11 @@
 * **CRM Ingestion:** Webhook endpoint (`POST /api/webhooks/crm`) receives processed orders from the CRM connector (Bearer auth on `CRM_WEBHOOK_SECRET`) and geocodes the street address into a `GEOGRAPHY(Point, 4326)` coordinate — supplied lat/lng, then the geocode cache, then HERE when configured (budgeted per request). Orders that resolve to nothing are flagged for manual address correction rather than silently dropped. The contract and validation live in `web/src/lib/crm/payload.ts` and mirror the CSV importer field for field. Re-posting an existing `crm_order_id` updates the order **only while it is still pending**; once it is on a load, updates and `cancelled:true` are reported, not applied. Every call is logged to `crm_webhook_deliveries` (diagnostic only), surfaced on the CRM feed card in Integration Settings.
 * **Manual Load Assignment:** Interface allowing dispatchers to select target orders, assign them to trucks, and set sequence stop orders. Assigning a load transitions `orders.status` to `assigned`.
 * **Status Ownership:** `orders.status` is updated at three points — `assigned` on load assignment, `en_route` when the dispatch confirmation notification is sent, `delivered` when the corresponding `load_items.delivered_at` is set.
-* **Finishing a load:** `load_items.delivered_at` is stamped two ways, both running the same cascade (`settleStopDelivered`): automatically by the geofence check in the GPS webhook (§2) when a truck dwells at a stop and leaves, or by a dispatcher marking the drop by hand (`markStopDelivered` / `undeliverStop`) for a GPS gap, a phoned-in delivery, or a truck that parks at its final drop. The last stop delivered moves `loads.status` to `completed`. Neither path sends a customer message — the geofence-driven alerts are still unbuilt.
+* **Finishing a load:** `load_items.delivered_at` is stamped two ways, both running the same cascade (`settleStopDelivered`): automatically by the geofence check in the GPS poll (§2) when a truck dwells at a stop and leaves, or by a dispatcher marking the drop by hand (`markStopDelivered` / `undeliverStop`) for a GPS gap, a phoned-in delivery, or a truck that parks at its final drop. The last stop delivered moves `loads.status` to `completed`. Neither path sends a customer message — the geofence-driven alerts are still unbuilt.
 
 ### 2. Live Tracking & Geofencing Engine
-* **GPS Sync:** Verizon Connect Reveal pushes each fix to `/api/webhooks/gps`, updating `trucks.current_location` in near real-time. The route authenticates with HTTP Basic (credentials we choose and register with Verizon) and guards every write with Reveal's per-vehicle `SequenceId`, because webhook deliveries retry, duplicate and arrive out of order. Polling the RAD API is a fallback only: there is no fleet-wide endpoint, so it costs one HTTP call per truck per cycle, and Verizon asks for no more than one call per vehicle every 3–5 minutes. That provider limit — not Vercel Cron's one-minute floor — is what bounds how fresh a polled position can be.
-* **Identifier:** `trucks.gps_device_id` stores Reveal's **Vehicle Number**, not the device serial. Verizon does not populate that field on account creation; it must be set per vehicle in Reveal first.
+* **GPS Sync:** Vercel Cron calls `/api/cron/gps` every minute (Bearer `CRON_SECRET`). It asks Geotab for every device's current status in one call and updates `trucks.current_location` for each truck whose device reports a later `dateTime` than the one stored — there is no sequence id, so the device timestamp is the ordering guard. The MyGeotab session is kept in `telematics_sessions` and reused (logins are rate-limited), and every poll is recorded in `gps_poll_runs`, which is the only evidence the feed is running. "Sync GPS" in the UI runs the same poll on demand.
+* **Identifier:** `trucks.gps_device_id` stores Geotab's opaque **device id**; `trucks.gps_esn` stores the GO device **serial number** as a fallback key. Both are filled by "Sync from Geotab", which re-keys trucks that predate Geotab rather than duplicating them.
 * **Spatial Querying:** Uses PostgreSQL PostGIS functions (`ST_Distance`) to compute distance between trucks and destination stops.
 * **Arrival tracking:** each stored fix is checked against the active load's undelivered stops (`lib/telematics/geofence.ts`). Coming inside a 200 m ring opens a `stop_visits` row; leaving after ≥ 120 s dwell closes it and auto-stamps `delivered_at`. A drive-past never dwells; a truck parked at its final drop never leaves the ring and is left for the manual button. **No customer message is sent** — the geofence-driven alerts (§4) are still unbuilt.
 * **Realtime Dashboard:** Supabase Realtime updates dispatcher maps dynamically without full page reloads.
@@ -141,7 +141,7 @@ CREATE TABLE load_items (
 );
 
 -- 4b. Stop Visits (migration 0014) — one row per contiguous period a truck sat
--- inside a stop's arrival ring. Written by the GPS webhook; closing one after
+-- inside a stop's arrival ring. Written by the GPS poll; closing one after
 -- enough dwell auto-stamps load_items.delivered_at (auto_delivered = TRUE).
 -- Does not send customer messages.
 CREATE TABLE stop_visits (
@@ -187,12 +187,45 @@ CREATE TABLE geocode_cache (
 );
 
 -- 7. Webhook delivery logs (migrations 0009 / 0015) — append-only, diagnostic
--- only, never a source of truth. `gps_webhook_deliveries` records every Reveal
+-- only, never a source of truth. `gps_webhook_deliveries` (retired with Reveal, no longer written) recorded every
 -- GPS push; `crm_webhook_deliveries` records every CRM ingestion push (columns:
 -- crm_order_id, action IN ('upsert','cancel'), outcome IN ('created','updated',
 -- 'cancelled','skipped','rejected','unauthorized','bad_request'), reason,
 -- payload). Both keep the raw payload only on failure — it carries personal
 -- data — and are purged on the notification retention window.
+
+-- 7b. Geotab GPS (migration 0024).
+-- The MyGeotab session: valid 14 days and reused, because logins are
+-- rate-limited. A credential — RLS enabled with NO policy, service-role only.
+-- Also remembers a rejected login so the cron backs off instead of locking
+-- the account. `fingerprint` is a hash of the config, never the password.
+CREATE TABLE telematics_sessions (
+  provider TEXT PRIMARY KEY,           -- 'geotab'
+  fingerprint TEXT NOT NULL,
+  session_id TEXT,
+  server TEXT,                         -- host the database lives on
+  obtained_at TIMESTAMPTZ,
+  auth_failed_at TIMESTAMPTZ,
+  auth_error TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- One row per position poll — the only evidence the feed is running. Counts
+-- and device names only (no coordinates, no driver data). Pruned to 14 days.
+CREATE TABLE gps_poll_runs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  trigger TEXT NOT NULL CHECK (trigger IN ('cron', 'manual')),
+  ok BOOLEAN NOT NULL,
+  error TEXT,
+  devices INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL DEFAULT 0,
+  unchanged INTEGER NOT NULL DEFAULT 0,
+  rejected INTEGER NOT NULL DEFAULT 0,
+  unmatched TEXT[] NOT NULL DEFAULT '{}',
+  rejections TEXT[] NOT NULL DEFAULT '{}',
+  duration_ms INTEGER
+);
 
 -- Cache of traffic-aware HERE truck-routed legs (truck -> its next undelivered
 -- stop), shared across serverless instances. A pure cache: a miss costs a
@@ -355,6 +388,6 @@ WHERE l.status = 'active'
 2. **Admin Panel UI:** Built — Active Loads, Orders Queue, Live Fleet Map, Analytics and Integration Settings all render against demo fixtures. Still to design: the Login screen, and a real basemap for the fleet map.
 3. **Claude Coding Workflows:** Use Claude to build Next.js API routes, Supabase client integrations, and WhatsApp webhooks.
 4. **GPS Integration & Testing:** Connect vehicle GPS API feed to verify spatial distance triggers and messaging routines.
-5. **Tachograph Integration:** Connect a smart tachograph feed so the Reg. 561/2006 counters on `drivers` are real rather than fixtures. **Reveal cannot supply this** — its API offers `PUT Hours of Use` but no way to read tachograph duty, so this needs a separate provider.
+5. **Tachograph Integration:** Connect a smart tachograph feed so the Reg. 561/2006 counters on `drivers` are real rather than fixtures. **The GPS feed is not a substitute** — position is not duty, so this needs a tachograph source of its own.
 6. **Sign-in:** Build the login screen and swap `getCurrentUser()` in `web/src/lib/auth/session.ts` for the real Supabase session. Everything downstream is already role-aware.
 7. **Customs:** Choose a declaration provider before the first GB or at-risk NI load moves; obtain the EORI number and UKIMS authorisation.

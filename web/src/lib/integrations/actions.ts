@@ -25,6 +25,14 @@ import {
   verifyGeocodingConnection,
 } from "@/lib/geocoding/here";
 
+import { createServiceClient } from "@/lib/supabase/service";
+import {
+  GEOTAB_MISSING_MESSAGE,
+  readGeotabConfig,
+  verifyGeotabConnection,
+} from "@/lib/telematics/geotab";
+import { sessionStore } from "@/lib/telematics/geotab-poll";
+
 import { connector } from "./catalogue";
 import type { ConfigValue } from "./store";
 
@@ -111,15 +119,39 @@ export interface ConnectionTestResult {
  *
  * Only ever tests what has a **free** check — sending a real message to prove
  * a channel works is not a test, it is a bill. Today that is WhatsApp's
- * phone-number profile read (free, reaches nobody) plus Short.io, geocoding
- * and routing. Reveal, Geotab and the rest have no equivalent wired up yet, so
- * they are silently left out rather than reported as failing for a check that
- * was never attempted.
+ * phone-number profile read (free, reaches nobody) plus Geotab, Short.io,
+ * geocoding and routing. The rest have no equivalent wired up yet, so they are
+ * silently left out rather than reported as failing for a check that was
+ * never attempted.
  */
 export async function testConnections(): Promise<ConnectionTestResult[]> {
   await requireAccess("/integration-settings");
 
   const results: ConnectionTestResult[] = [];
+
+  // Geotab: signs in (or reuses the stored session) and counts vehicles. This
+  // is also the human override for the failed-login backoff — after fixing a
+  // wrong password, pressing the button is what lets the cron log in again.
+  const geotabConfig = readGeotabConfig();
+  if (!geotabConfig) {
+    results.push({
+      id: "gps",
+      name: "Geotab",
+      ok: false,
+      message: GEOTAB_MISSING_MESSAGE,
+    });
+  } else {
+    const check = await verifyGeotabConnection(
+      geotabConfig,
+      sessionStore(createServiceClient()),
+    );
+    results.push({
+      id: "gps",
+      name: "Geotab",
+      ok: check.ok,
+      message: check.message,
+    });
+  }
 
   const whatsappConfig = readWhatsAppConfig();
   if (!whatsappConfig) {

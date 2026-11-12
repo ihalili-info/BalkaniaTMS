@@ -21,7 +21,7 @@ import { createServerClient } from "@supabase/ssr";
 
 /** Routes reachable without a session. Gating these locks people out of the
  *  very pages that let them back in. */
-const PUBLIC_PATHS = ["/sign-in", "/forbidden", "/api/webhooks"];
+const PUBLIC_PATHS = ["/sign-in", "/forbidden", "/api/webhooks", "/api/cron"];
 
 const isPublic = (pathname: string) =>
   PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));

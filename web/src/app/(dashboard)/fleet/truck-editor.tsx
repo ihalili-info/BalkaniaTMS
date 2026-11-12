@@ -527,32 +527,31 @@ export function TruckEditor({
           <section>
             <h3 className="mb-1 text-heading text-ink">GPS matching</h3>
             <p className="mb-3 text-caption text-ink-subtle">
-              How an incoming GPS fix is tied to this truck. Verizon sets
-              neither field on its own — they have to match what Reveal has for
-              this vehicle. The webhook tries the Vehicle Number first, then the
-              ESN.
+              How a Geotab position is tied to this truck. Sync from Geotab
+              fills both; edit them only when a tracker has been swapped. The
+              poll tries the device id first, then the serial.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Vehicle Number" htmlFor="gps-device-id">
+              <Field label="Geotab device id" htmlFor="gps-device-id">
                 <input
                   id="gps-device-id"
                   className={controlClass}
                   value={gpsDeviceId}
                   onChange={(e) => setGpsDeviceId(e.target.value)}
-                  placeholder="e.g. 10234"
+                  placeholder="e.g. b1A"
                 />
               </Field>
               <Field
-                label="Device ESN"
+                label="Tracker serial"
                 htmlFor="gps-esn"
-                hint="Fallback key — fills in from Sync when Reveal provides it"
+                hint="Fallback key — the GO device serial, filled in by Sync"
               >
                 <input
                   id="gps-esn"
                   className={controlClass}
                   value={gpsEsn}
                   onChange={(e) => setGpsEsn(e.target.value)}
-                  placeholder="e.g. 342434234"
+                  placeholder="e.g. G9XXXXXXXXXX"
                 />
               </Field>
             </div>

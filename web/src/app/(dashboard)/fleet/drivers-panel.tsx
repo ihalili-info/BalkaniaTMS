@@ -313,7 +313,7 @@ export function DriversPanel({
             Drivers are entered here, not synced
           </p>
           <p className="text-caption text-ink-muted">
-            Reveal has no driver records for this fleet, so there is nothing to
+            The Geotab sync does not pull driver records, so there is nothing to
             pull. Adding them here is what lets a load carry a named driver.
           </p>
         </div>

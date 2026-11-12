@@ -41,9 +41,9 @@ export type VehicleType = "truck" | "van";
 export interface Truck {
   id: string;
   license_plate: string;
-  /** Reveal Vehicle Number — the GPS webhook's primary join key. */
+  /** Geotab device id — the position poll's join key. */
   gps_device_id: string;
-  /** Reveal device ESN — the webhook's fallback join key (migration 0013). */
+  /** Geotab GO device serial — the poll's fallback join key. */
   gps_esn: string | null;
 
   /** Declared by the dispatcher. Sets routing defaults and the icon. */
@@ -75,10 +75,10 @@ export interface Truck {
   /** ADR classes carried, e.g. ["3", "8"]. The `adr` tag says whether. */
   adr_classes: string[];
 
-  /* --- written by the Reveal GPS feed (migration 0006) --- */
-  /** Last accepted Reveal SequenceId — the replay/out-of-order guard. */
+  /* --- written by the GPS poll --- */
+  /** Unused since the move to Geotab (0024); the poll writes null. */
   gps_sequence_id: number | null;
-  /** Reveal reverse-geocodes each fix, so this costs no geocoding call. */
+  /** Reverse-geocoded by Geotab with each new position; null if that failed. */
   last_known_address: string | null;
 }
 

@@ -74,9 +74,9 @@ async function requireSession() {
 /**
  * Fields a dispatcher owns. `current_location` / `location_updated_at` are
  * deliberately absent — those belong to the telematics feed. `gps_device_id`
- * and `gps_esn` look telematics-owned but are not: Verizon never sets them on
- * its own, so a dispatcher types them here to match what Reveal has for the
- * vehicle.
+ * and `gps_esn` are normally filled by Sync from Geotab, but stay editable:
+ * they are how a truck is tied to its tracker, and a swapped device has to be
+ * correctable by hand.
  */
 const TRUCK_FIELDS = [
   "label",
@@ -145,9 +145,9 @@ export async function updateTruck(
  * planning default and is fine to lose, which is exactly what its
  * `ON DELETE SET NULL` does.)
  *
- * The common trigger for this is a plate/Vehicle Number change in Reveal:
- * sync matches on `gps_device_id` and never deletes, so a renamed vehicle
- * shows up as a new truck and leaves the old row behind, unreferenced.
+ * The common trigger for this is a vehicle re-created in MyGeotab: sync
+ * matches on `gps_device_id` and never deletes, so a vehicle with a new
+ * device id can show up as a new truck and leave the old row behind.
  */
 export async function deleteTruck(truckId: string): Promise<WriteResult> {
   try {

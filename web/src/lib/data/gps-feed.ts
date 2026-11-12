@@ -1,137 +1,138 @@
 import { createClient } from "@/lib/supabase/server";
-import { isConfirmableUrl } from "@/lib/telematics/subscription";
 
-/** Diagnostic view of the Reveal GPS webhook. */
+/**
+ * Is the GPS feed running?
+ *
+ * Read from `gps_poll_runs` (migration 0024) and nothing else. A truck with a
+ * position proves a poll worked *once*; only the log says whether the cron is
+ * still firing, and a manual "Sync GPS" must not be mistaken for it — so cron
+ * and manual runs are told apart throughout.
+ */
 
-export interface GpsDelivery {
+export interface GpsPollRun {
   id: string;
-  received_at: string;
-  vehicle_number: string | null;
-  outcome:
-    | "stored"
-    | "skipped"
-    | "rejected"
-    | "unauthorized"
-    | "bad_request"
-    | "subscription_confirmed"
-    | "subscription_pending";
-  reason: string | null;
-  subscribe_url: string | null;
+  ran_at: string;
+  trigger: "cron" | "manual";
+  ok: boolean;
+  error: string | null;
+  devices: number;
+  updated: number;
+  unchanged: number;
+  rejected: number;
+  unmatched: string[];
+  rejections: string[];
+  duration_ms: number | null;
 }
 
+export type GpsFeedState =
+  /** The cron polled successfully within the last few minutes. */
+  | "live"
+  /** The cron is firing but its latest run failed. */
+  | "failing"
+  /** The cron ran once but has gone quiet. */
+  | "stalled"
+  /** No cron run on record — only manual syncs, or nothing at all. */
+  | "never";
+
 export interface GpsFeedHealth {
-  /** Null when the endpoint has never been called at all. */
-  lastDelivery: string | null;
-  totals: Record<string, number>;
-  recent: GpsDelivery[];
-  /** Vehicle Numbers Verizon sent that match no truck. */
-  unmatchedNumbers: string[];
+  state: GpsFeedState;
+  /** Latest run of any kind. Null when nothing has ever polled. */
+  lastRun: string | null;
+  /** Latest cron run, successful or not. */
+  lastCronRun: string | null;
+  /** Latest run that reached Geotab and came back. */
+  lastSuccess: string | null;
+  recent: GpsPollRun[];
+  /** Geotab vehicles reporting a position that match no truck (latest run). */
+  unmatched: string[];
   trucksTotal: number;
   trucksWithFix: number;
-  /**
-   * A pending SubscribeURL that is safe to offer as a link.
-   *
-   * Only ever set when the host is a recognised Verizon or AWS one. Offering
-   * an admin a one-click link to whatever URL happened to arrive in a request
-   * body would turn this diagnostic panel into a phishing surface — the whole
-   * point of the allow-list is that an unrecognised host is not trustworthy.
-   */
-  pendingSubscribeUrl: string | null;
-  /** A confirmation arrived whose URL we will not link to. */
-  untrustedSubscribeHost: string | null;
   /** Plain-English next step, derived from what the log actually shows. */
   diagnosis: string;
 }
 
+/** Three missed one-minute runs is a fault rather than a slow start. */
+const CRON_STALL_MS = 4 * 60_000;
+
 export async function getGpsFeedHealth(): Promise<GpsFeedHealth> {
   const supabase = await createClient();
 
-  const [{ data: recent }, { data: trucks }] = await Promise.all([
-    supabase
-      .from("gps_webhook_deliveries")
-      .select("id, received_at, vehicle_number, outcome, reason, subscribe_url")
-      .order("received_at", { ascending: false })
-      .limit(50),
-    supabase.from("trucks_geo").select("id, lat"),
-  ]);
+  // A missing table (migration 0024 not applied yet) reads as "no polls on
+  // record", which is true, rather than breaking the page that explains it.
+  const [{ data: recent }, { data: lastCron }, { data: trucks }] =
+    await Promise.all([
+      supabase
+        .from("gps_poll_runs")
+        .select(
+          "id, ran_at, trigger, ok, error, devices, updated, unchanged, rejected, unmatched, rejections, duration_ms",
+        )
+        .order("ran_at", { ascending: false })
+        .limit(30),
+      // Asked for separately: thirty manual presses must not push the last
+      // cron run out of the window and make a healthy feed look dead.
+      supabase
+        .from("gps_poll_runs")
+        .select("ran_at, ok, error")
+        .eq("trigger", "cron")
+        .order("ran_at", { ascending: false })
+        .limit(1),
+      supabase.from("trucks_geo").select("id, lat"),
+    ]);
 
-  const rows = (recent ?? []) as GpsDelivery[];
-  const totals: Record<string, number> = {};
-  for (const r of rows) totals[r.outcome] = (totals[r.outcome] ?? 0) + 1;
-
-  const unmatchedNumbers = [
-    ...new Set(
-      rows
-        .filter((r) => r.outcome === "skipped" && r.reason?.includes("no truck"))
-        .map((r) => r.vehicle_number)
-        .filter((n): n is string => n !== null),
-    ),
-  ];
+  const rows = (recent ?? []) as GpsPollRun[];
+  const cron = lastCron?.[0] ?? null;
+  const latest = rows[0] ?? null;
+  const lastSuccess = rows.find((r) => r.ok)?.ran_at ?? null;
 
   const trucksTotal = trucks?.length ?? 0;
   const trucksWithFix = (trucks ?? []).filter((t) => t.lat !== null).length;
 
-  const confirmed = rows.some((r) => r.outcome === "subscription_confirmed");
-  const pending = rows.find((r) => r.outcome === "subscription_pending");
+  const cronAgeMs = cron ? Date.now() - new Date(cron.ran_at).getTime() : null;
+  const state: GpsFeedState = !cron
+    ? "never"
+    : cronAgeMs !== null && cronAgeMs > CRON_STALL_MS
+      ? "stalled"
+      : cron.ok
+        ? "live"
+        : "failing";
+
+  const unmatched = latest?.ok ? latest.unmatched : [];
 
   // Each cause needs a different fix, so name the one the evidence supports
   // rather than offering a checklist.
   let diagnosis: string;
-  const pendingUrl = pending?.subscribe_url ?? null;
-  const pendingTrusted = pendingUrl !== null && isConfirmableUrl(pendingUrl);
-  let untrustedSubscribeHost: string | null = null;
-  if (pendingUrl && !pendingTrusted) {
-    try {
-      untrustedSubscribeHost = new URL(pendingUrl).hostname;
-    } catch {
-      untrustedSubscribeHost = "unparseable URL";
-    }
-  }
-
-  if (pending && !confirmed && pendingTrusted) {
+  if (state === "never") {
+    diagnosis = latest
+      ? "Only manual syncs are on record — the scheduled poll has never run. Check that CRON_SECRET is set in Vercel and that the deployment includes the cron in vercel.json (a once-a-minute schedule needs a Vercel Pro plan). Until then positions only move when someone presses Sync GPS."
+      : "Nothing has polled Geotab yet. Set the GEOTAB_* variables and CRON_SECRET in Vercel, redeploy, then run Sync from Geotab on the Fleet page.";
+  } else if (state === "stalled") {
     diagnosis =
-      "Verizon sent the subscription confirmation but it could not be completed automatically. Open the SubscribeURL below to activate the feed — the submission expires three days after it was made.";
-  } else if (pending && !confirmed) {
-    diagnosis = `A subscription confirmation arrived pointing at ${untrustedSubscribeHost}, which is not a Verizon or AWS host. It was not fetched and is not linked here. If you did not expect this, ignore it — a genuine confirmation comes from Verizon's own domain.`;
-  } else if (rows.length === 0) {
+      "The scheduled poll has stopped running — its last run is more than a few minutes old. Check the Cron Jobs tab of the Vercel project; positions are not updating.";
+  } else if (state === "failing") {
+    diagnosis = `The scheduled poll is running but failing: ${cron?.error ?? "no reason recorded"}`;
+  } else if (trucksTotal === 0) {
     diagnosis =
-      trucksTotal === 0
-        ? "Nothing has ever called this endpoint, and there are no trucks yet. Sync the fleet from Reveal, then have the endpoint registered."
-        : "Nothing has ever called this endpoint. Verizon does not push until the URL and Basic-auth credentials are registered in Reveal (Admin → Integrations) — that request goes through your Reveal account manager.";
-  } else if (
-    (totals.unauthorized ?? 0) > 0 &&
-    (totals.stored ?? 0) === 0 &&
-    !confirmed
-  ) {
-    // Only genuine mismatches reach the log now — the route no longer records
-    // SNS's expected credential-less probe. And if anything has ever stored or
-    // the subscription confirmed, the credentials are fine and something else
-    // is the problem.
+      "Geotab is answering, but there are no trucks yet. Run Sync from Geotab on the Fleet page.";
+  } else if (unmatched.length > 0) {
+    diagnosis = `Polling is working. Geotab also reports vehicles with no truck here: ${unmatched.join(", ")}. Run Sync from Geotab on the Fleet page to add or relink them.`;
+  } else if ((latest?.rejected ?? 0) > 0) {
+    diagnosis = `Polling is working, but some positions failed validation — ${latest?.rejections.join("; ")}. A device with no fix reports 0,0 and is refused rather than plotted in the Atlantic.`;
+  } else if (trucksWithFix < trucksTotal) {
     diagnosis =
-      "Verizon is calling with credentials that do not match GPS_WEBHOOK_USER / GPS_WEBHOOK_SECRET in Vercel. Check both values against what was entered in the Reveal webhook form, then redeploy.";
-  } else if (unmatchedNumbers.length > 0) {
-    diagnosis = `Positions are arriving for Vehicle Numbers with no truck: ${unmatchedNumbers.join(", ")}. Sync the fleet from Reveal, or correct the GPS device field on those trucks.`;
-  } else if ((totals.rejected ?? 0) > 0 && (totals.stored ?? 0) === 0) {
-    diagnosis =
-      "Positions are arriving but failing validation — see the reasons below. A device with no fix reports 0,0 and is refused rather than plotted in the Atlantic.";
-  } else if ((totals.stored ?? 0) > 0) {
-    diagnosis = "The feed is working. Positions are being stored.";
-  } else if (confirmed) {
-    diagnosis =
-      "Subscription confirmed. Verizon should begin pushing positions shortly — nothing further to do.";
+      "Polling is working. Some trucks have no position: their GPS device id matches nothing in Geotab — run Sync from Geotab to relink them.";
   } else {
-    diagnosis = "Deliveries are arriving but none have been stored yet.";
+    diagnosis = "The feed is working. Geotab is polled every minute.";
   }
 
   return {
-    lastDelivery: rows[0]?.received_at ?? null,
-    totals,
+    state,
+    lastRun: latest?.ran_at ?? null,
+    lastCronRun: cron?.ran_at ?? null,
+    lastSuccess,
     recent: rows.slice(0, 12),
-    unmatchedNumbers,
+    unmatched,
     trucksTotal,
     trucksWithFix,
-    pendingSubscribeUrl: confirmed || !pendingTrusted ? null : pendingUrl,
-    untrustedSubscribeHost: confirmed ? null : untrustedSubscribeHost,
     diagnosis,
   };
 }

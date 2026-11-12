@@ -11,7 +11,7 @@ import type { Driver, Truck } from "@/lib/types";
 /**
  * Add or edit a driver.
  *
- * Reveal has no driver records for this fleet, so they are entered here. Only
+ * The Geotab sync does not pull driver records, so they are entered here. Only
  * the identity and licence fields — the Reg. 561/2006 duty counters are not
  * editable, because a typed-in "hours driven" would be indistinguishable from
  * a tachograph reading while carrying none of its authority.
@@ -197,7 +197,7 @@ export function DriverEditor({
               <p className="flex items-start gap-1.5 text-caption text-ink-subtle">
                 <Icon name="info" className="mt-px text-[14px]" />
                 No trucks yet. Add them on the Trucks tab, or pull them from
-                Reveal with Sync fleet.
+                Geotab with Sync fleet.
               </p>
             ) : null}
 

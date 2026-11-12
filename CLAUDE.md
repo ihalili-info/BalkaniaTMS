@@ -40,11 +40,17 @@ keep it and `supabase/migrations/` in sync.
     every table**. This is where access control actually lives.
   - `0005_driver_messaging.sql` — `driver_messages`: dispatcher → driver WhatsApp
     (navigation links). Drivers only, never customers.
-  - `0006_fleetmatics_gps.sql` — `trucks.gps_sequence_id` and `last_known_address`
-    for the Verizon Connect Reveal push feed
-  - `0013_truck_gps_esn.sql` — `trucks.gps_esn`: the device ESN, a fallback join
-    key for the GPS webhook when a fix carries no Vehicle Number. Also widens
-    `trucks_geo`.
+  - `0006_fleetmatics_gps.sql` — `trucks.gps_sequence_id` and `last_known_address`,
+    added for the retired Verizon Reveal feed. `last_known_address` is still
+    written (by the Geotab poll); `gps_sequence_id` is unused and written NULL
+  - `0013_truck_gps_esn.sql` — `trucks.gps_esn`: now the Geotab GO device
+    **serial number**, the poll's fallback join key. Also widens `trucks_geo`.
+  - `0024_geotab_gps.sql` — the move to Geotab. `telematics_sessions` (the
+    14-day MyGeotab session; RLS on with **no policy**, so service-role only —
+    it is a credential) and `gps_poll_runs` (one row per poll, cron or manual;
+    the only evidence the feed is running; pruned to 14 days).
+    `gps_webhook_deliveries` (0009/0010) is no longer written and is left for
+    a deliberate `DROP` — failed Reveal payloads in it can carry a driver name.
   - `0011_driver_vehicle.sql` — `drivers.assigned_truck_id` / `assigned_at`: the
     truck a driver normally runs. Deliberately **not** unique — double-shifting
     one tractor is normal — and stamped by a trigger so an unrelated edit does
@@ -58,14 +64,14 @@ keep it and `supabase/migrations/` in sync.
     `manual` fixes outrank and are never overwritten by an automatic geocode
     (`upsert_geocode_cache` enforces it). `geocode_cache_geo` exposes lat/lng.
   - `0014_stop_visits.sql` — `stop_visits`: one row per period a truck sat
-    inside a stop's arrival ring. Written by the GPS webhook
+    inside a stop's arrival ring. Written by the GPS poll
     (`lib/telematics/geofence.ts`); closing one after enough dwell auto-stamps
     `load_items.delivered_at`. Partial unique index keeps at most one open
     visit per stop.
   - `0015_crm_webhook_log.sql` — `crm_webhook_deliveries`: append-only
     diagnostic log of every CRM ingestion push to `/api/webhooks/crm`
     (`action`, `outcome`, `reason`, and the raw `payload` on failure only).
-    Same shape and retention posture as `gps_webhook_deliveries` (0009).
+    Same shape and retention posture as the old `gps_webhook_deliveries` (0009).
   - `0016_order_vehicle.sql` — `orders.crm_vehicle`: the vehicle the source
     CRM assigned to an order, free text, reference only. Distinct from
     `loads.truck_id` (the TMS's own plan). Surfaced through `orders_geo` and
@@ -95,7 +101,7 @@ keep it and `supabase/migrations/` in sync.
     one serverless instance's memory, which on Vercel is close to no throttle
     at all — see "Routing & ETA" below.
   - `0022_vehicle_type.sql` — `trucks.vehicle_type` (`truck` | `van`, NOT NULL
-    default `truck`, CHECK). Dispatcher-owned; the Reveal sync never writes it.
+    default `truck`, CHECK). Dispatcher-owned; the Geotab sync never writes it.
     A van with no dimensions recorded routes on van defaults (3.5 t / 2.8 m /
     6 m, `DEFAULT_VAN_VEHICLE`) instead of the 44 t artic. Exposed via
     `trucks_geo`; labels and icons in `lib/vehicle-types.ts`.
@@ -122,8 +128,12 @@ keep it and `supabase/migrations/` in sync.
   - `src/lib/auth/session.ts` — `getCurrentUser()`; the single seam for Supabase Auth
   - `src/lib/auth/guard.ts` — `requireAccess()` for server-side page checks
   - `src/proxy.ts` — route guard (Next 16 renamed `middleware` → `proxy`)
-  - `src/lib/telematics/fleetmatics.ts` — Verizon Connect Reveal client + GPS push normaliser
-  - `src/app/api/webhooks/gps/route.ts` — the Reveal GPS webhook (Basic auth, replay-guarded)
+  - `src/lib/telematics/geotab.ts` — MyGeotab JSON-RPC client: session reuse,
+    failed-login backoff, devices, positions, reverse geocode (server-only)
+  - `src/lib/telematics/geotab-poll.ts` — `pollGeotabPositions()`: the one path
+    that writes a truck's position, shared by the cron and "Sync GPS"
+  - `src/app/api/cron/gps/route.ts` — the per-minute poll (Vercel Cron, Bearer
+    `CRON_SECRET`)
   - `src/lib/navigation-links.ts` — Waze / Google Maps / Apple Maps deep links + HGV caveats
   - `src/lib/driver-messaging.ts` — driver WhatsApp message composition
   - `src/lib/csv.ts` — RFC 4180 CSV reader/writer (quotes, BOM, CRLF, delimiter detection)
@@ -184,8 +194,8 @@ split 0002 exists to protect.
 
 **Not done:** no tachograph feed, no customs provider, no basemap. Creating
 trucks, drivers and loads from the UI is not built — the Fleet page edits
-existing rows but "Add truck" does nothing yet, so the first rows go in
-through Supabase.
+existing rows but "Add truck" does nothing yet, so trucks arrive through
+**Sync from Geotab** (or Supabase).
 
 **CRM ingestion is built.** `POST /api/webhooks/crm`
 (`app/api/webhooks/crm/route.ts`), Bearer auth on `CRM_WEBHOOK_SECRET`, fed by
@@ -200,96 +210,112 @@ the CRM feed card on Integration Settings read `crm_webhook_deliveries`.
 **Empty by design.** The database has no trucks, drivers or loads. Every screen
 has an empty state; nothing is estimated or back-filled.
 
-## Polling is not realtime
+## A position is not a running feed
 
-**A successful "Sync GPS" proves the pull API works and says nothing about the
-push feed.** The two are separate paths with separate credentials, and a fleet
-can show fresh-looking coordinates that are only ever as new as the last time
-somebody pressed the button. `gps_webhook_deliveries` is the only evidence the
-push feed is delivering; `RealtimeStatus` on the Live Fleet Map and the GPS
-feed card on Integrations both read it and nothing else.
+**A successful "Sync GPS" proves the Geotab login and the device matching work
+and says nothing about whether the cron is firing.** The button and the cron
+run the same code (`pollGeotabPositions`), but a fleet can show fresh-looking
+coordinates that are only ever as new as the last time somebody pressed the
+button. `gps_poll_runs` is the only evidence the scheduled poll is running —
+and only its `trigger = 'cron'` rows count. `RealtimeStatus` on the Live Fleet
+Map and the GPS feed card on Integrations both read it and nothing else, and
+ask for the latest cron run separately so a burst of manual syncs cannot hide
+a dead cron.
 
-## GPS provider — Verizon Connect Reveal (Fleetmatics)
+## GPS provider — Geotab (MyGeotab)
 
-The fleet's telematics provider. EU tenant: `fim.eu.fleetmatics.com`, API host
-`https://fim.api.eu.fleetmatics.com`.
+The fleet's telematics provider since November 2026 (it replaced Verizon
+Connect Reveal; that client, its SNS webhook and `/api/webhooks/gps` are
+deleted — don't reintroduce them). JSON-RPC at `https://<server>/apiv1`,
+client in `lib/telematics/geotab.ts`, plain `fetch`, no SDK.
 
-**Use the push webhook, not polling.** Reveal POSTs each fix to
-`/api/webhooks/gps`. Two documented limits make polling a poor second: there is
-**no fleet-wide endpoint** (one call per vehicle, per cycle) and Verizon asks
-for **no more than one call per vehicle every 3–5 minutes**.
+**There is no push feed. Positions are polled**, and polling is workable here
+for the reason it was not with Reveal: `Get DeviceStatusInfo` returns the
+**whole fleet in one call** (limit 900/min; the cron makes one). Vercel Cron
+hits `GET /api/cron/gps` every minute (`web/vercel.json`), authenticated by
+`Authorization: Bearer CRON_SECRET` — Vercel adds the header itself; unset
+means refuse. `/api/cron` is in `PUBLIC_PATHS` in `proxy.ts` for the same
+reason `/api/webhooks` is. A per-minute schedule needs Vercel Pro.
 
-Auth, and the asymmetry is easy to get wrong:
+Auth is a MyGeotab **user**, not an API key — `GEOTAB_DATABASE`,
+`GEOTAB_USERNAME`, `GEOTAB_PASSWORD` (`GEOTAB_SERVER` optional, default
+`my.geotab.com`). Three behaviours shape the client:
 
-- **Pull:** `GET /token` with HTTP Basic → a **plain-text** token (not JSON),
-  valid 20 minutes. Subsequent calls send
-  `Authorization: Atmosphere atmosphere_app_id={appId}, Bearer {token}`. The
-  token call is the one request that does *not* take the app id.
-- **Push:** Basic auth on the inbound request, with a username and password
-  **we choose** and enter in Reveal's "Submit GPS webhook endpoints" form
-  (`reveal.eu.vzconnect.com` → admin → integration → partner integrations →
-  webhook), alongside the URL. Not issued by Verizon. The creds must avoid
-  `/ \ ' " : @`; the hostname must have no underscore.
+- **The session lasts 14 days and must be reused.** `Authenticate` is limited
+  to 10 calls a minute and a user to 100 sessions, so a function that logged
+  in on every cold start would hit both. The session id lives in
+  `telematics_sessions` (0024), shared by every instance, with a module-level
+  copy as an L1. The table has RLS on and **no policy**: a session id is a
+  credential and must stay service-role only. This is why the poll and the
+  sync use `createServiceClient()` after checking the user themselves.
+- **A rejected login is remembered for 15 minutes** (`AUTH_BACKOFF_MS`). A
+  cron retrying a wrong password every minute is a brute-force attempt from
+  Geotab's side and gets the account locked. Only `InvalidUserException` arms
+  it — a timeout is worth retrying. The backoff is keyed on a fingerprint of
+  the config, so changing the env vars clears it, and `force: true` (Test
+  connections, Sync from Geotab — a human pressed something) skips it. **Never
+  pass `force` from the cron.**
+- **`path` names the real server.** `Authenticate` answers `ThisServer` or the
+  host the database lives on; later calls go there. An expired session comes
+  back as `InvalidUserException` on an ordinary call — `call()` logs in once
+  and retries once.
 
-**The push feed is AWS SNS.** Two message types on the `x-amz-sns-message-type`
-header, though the code detects them by content:
+A password change in MyGeotab kills every session. Use a dedicated service
+account (View Only, on the whole company group — a sub-group user only sees
+that group's vehicles), not a person's login.
 
-- **`SubscriptionConfirmation`** arrives **first, with no credentials**. The
-  endpoint must answer `401` + `WWW-Authenticate: Basic` — that is the protocol,
-  not a rejection — and SNS retries *with* credentials. Then the `SubscribeURL`
-  in the body is fetched (`confirmSubscription`, SSRF-allow-listed to AWS /
-  Verizon hosts) to activate the feed. The token **expires after 3 days**; if
-  the handshake never completes, resubmit the endpoint in Reveal for a fresh one.
-- **`Notification`** is a **CloudEvent**: the position is under `data`, in
-  camelCase (`data.sequenceId`, `data.vehicle.number`, `data.latitude`, …).
-  Verizon's C# reference models are PascalCase only because .NET deserialises
-  case-insensitively. `normaliseGpsPush()` reads every key case-insensitively
-  and unwraps `data`, so both shapes parse. `Content-Type` is always
-  `text/plain` — read the raw body, then `JSON.parse`.
+**Matching a position to a truck: device id, then serial.**
+`trucks.gps_device_id` holds Geotab's opaque **device id** (`b1A`);
+`trucks.gps_esn` holds the GO device **serial number**, tried when the id
+matches nothing. A Geotab vehicle that matches neither is reported on the feed
+card, not an error. Archived devices (`activeTo` in the past) and assets with
+no tracker (serial `000-000-0000`) are ignored everywhere.
 
-**15-second ack deadline, only `200` counts, 2 retries then discarded.** Writes
-are small enough to stay in the request path for now — the position update plus
-`evaluateGeofence()` (a handful of small queries against the truck's one active
-load) per stored fix. Heavy work would need a queue.
+**Fleet sync.** `Sync from Geotab` on the Fleet page (`lib/telematics/sync.ts`)
+pulls `Get Device` and always previews before writing. Rules that make it
+safe to re-run:
 
-**Fleet sync.** `Sync from Reveal` on the Fleet page pulls `/cmd/v1/vehicles`
-and creates/updates truck rows keyed on Vehicle Number. Two rules make it safe
-to re-run: it **never deletes** (a vehicle gone from Reveal may still carry load
-history, so it is reported not acted on), and it only writes the fields Reveal
-owns — capacity, equipment and availability are dispatcher-owned and survive a
-sync untouched. It always previews before writing.
+- it **never deletes** — a vehicle gone from MyGeotab may carry load history,
+  so it is reported, not acted on;
+- it **adopts before it creates**: a truck that predates Geotab (its
+  `gps_device_id` still a Reveal Vehicle Number) is matched on serial, then on
+  plate/name, and **relinked** — re-keyed to the Geotab id — rather than
+  duplicated, so its loads stay on one row. Exact id matches are resolved
+  first so a fuzzy match cannot steal a truck. The preview flags every relink
+  for a human to check: a wrong pairing puts another vehicle's position on
+  the truck;
+- it only writes what Geotab owns — plate (only when Geotab actually holds
+  one), label, device id, serial. Capacity, equipment, dimensions, make/model
+  and availability are dispatcher-owned and survive untouched.
 
-The vehicle-list response fields are **not publicly documented**, so
-`normaliseVehicle()` accepts several plausible spellings and keeps the raw
-record; the preview dialog shows it so the mapping can be confirmed against a
-real payload rather than assumed.
+**Writes are ordered by the device's own timestamp.** There is no sequence id;
+a position is written only when `dateTime` is later than
+`location_updated_at`. One exception that matters: **a truck with no position
+takes whatever Geotab has, however old** — `location_updated_at` is NOT NULL
+and starts at row creation, so comparing against it would refuse a parked
+truck's only fix forever. Rows that fail validation — `0,0`, out of range,
+unparseable or future `dateTime` — are rejected rather than coerced; a
+timestamp that will not parse must never become "now". (The old transposition
+guard is gone with the feed it existed for: Geotab's status row carries no
+country to anchor it on.)
 
-**Matching a fix to a truck: Vehicle Number, then ESN.** `trucks.gps_device_id`
-holds Reveal's **Vehicle Number**; Verizon does not populate it automatically,
-so a fix can arrive with only `vehicle.esn` (which the guide calls the
-"mandatory" key). Migration 0013 adds `trucks.gps_esn` as a fallback the webhook
-matches on — `Sync from Reveal` fills it on create when the list response
-carries it. A fix that matches neither is reported, not an error.
+**`last_known_address` is a second, best-effort call** (`GetAddresses`, one
+batch for the trucks that moved). If it fails the address is written **NULL**,
+never left stale beside a new coordinate.
 
-Webhook deliveries retry, duplicate and arrive out of order, so every write is
-guarded by `SequenceId` (`isNewerFix`). Without it a late delivery overwrites a
-newer position and the truck jumps backwards on the live map. Positions that
-fail validation — no identifier, unparseable `updateUTC`, or `0,0` null island
-from a device with no fix — are rejected rather than coerced. A trip flagged
-`isPrivate` (Verizon strips the coordinates) is **skipped, not rejected** — it
-is a deliberate state.
+**A parked tracker goes quiet, and the geofence has to be told.** A GO device
+with the ignition off stops logging, so a truck sitting at a drop produces
+"no newer position" poll after poll. Left alone, its `stop_visits` row would
+show a dwell of zero and never auto-deliver. So for a truck on an active load
+whose position is unchanged **and whose device `isDeviceCommunicating`**, the
+poll calls `evaluateGeofence()` with the *poll time* — "still there as of
+now". A silent device proves nothing and does not extend a visit. Because
+positions are sampled once a minute, a stop shorter than about two minutes can
+be missed entirely.
 
-**Transposition guard.** The reverse-geocoded `address.country` (ISO alpha-3)
-is used as an anchor: if the fix's coordinates are not in that country but the
-mirror image is, the feed sent lat/lng the wrong way round and they are
-swapped. Without this a transposed fix plots the truck in the Southern Ocean.
-
-The push payload is reverse-geocoded by Verizon, so `last_known_address` comes
-free with every fix.
-
-**Reveal does not solve driver hours.** Its API has `PUT Hours of Use` but no
-way to *read* tachograph duty, so the Reg. 561/2006 counters on `drivers` still
-need a separate tachograph source. Do not wire them to this feed.
+**Geotab does not solve driver hours here.** Position is not duty. The Reg.
+561/2006 counters on `drivers` still need a tachograph source; do not derive
+them from this feed.
 
 ## Messaging: who may be sent what
 
@@ -341,7 +367,7 @@ Maps. The three are **not** equivalent and the UI must not imply they are:
   builds the driver's links with **no `origin`**, so their navigation app
   starts from its own live GPS — which is what "start my run" should mean, and
   avoids baking in a `trucks.current_location` fix that may be badly stale if
-  the push feed is down. A checkbox pins the origin to the truck's last fix
+  the poll is down. A checkbox pins the origin to the truck's last fix
   (with its age shown) for the case where the driver is standing at the truck.
   `navigationUrl()` still only emits `origin`/`saddr` when one is passed; Waze
   has no origin parameter and always uses the device position.
@@ -706,9 +732,10 @@ menu on each load card.
 `delivered`, `loads.status` → `completed` once every stop is done, and any open
 `stop_visits` row closed.
 
-**Automatic — the geofence webhook.** `lib/telematics/geofence.ts`, called from
-the GPS webhook after each *newer* fix is stored. It compares the position to
-the active load's undelivered stops:
+**Automatic — the geofence.** `lib/telematics/geofence.ts`, called from the
+GPS poll for each truck on an active load (see "A parked tracker goes quiet"
+under the GPS provider). It compares the position to the active load's
+undelivered stops:
 
 - inside `GEOFENCE_ARRIVAL_RADIUS_M` (200 m) with no open visit → open one
 - still inside → extend `last_seen_at` / `min_distance_m`
@@ -719,8 +746,9 @@ the active load's undelivered stops:
 "Arrived, stayed, left" is the signal — a drive-past never dwells. A truck that
 **parks at its final drop and never leaves the ring** is left for the manual
 button. It still does **not** send the customer alert — that alert engine is
-unbuilt. Never throws; a geofence hiccup must not make Verizon retry a stored
-fix. The webhook `revalidatePath`s the board only when something auto-delivered.
+unbuilt. Never throws; a geofence hiccup must not fail a poll whose positions
+are already stored. The cron `revalidatePath`s the board only when something
+auto-delivered.
 
 **Manual — `markStopDelivered` / `undeliverStop`** in `lib/data/mutations.ts`,
 on each stop row of an **active** load in Active Loads (`stop-delivery.tsx`).
@@ -744,12 +772,11 @@ case. `markStopDelivered` calls the same `settleStopDelivered`.
 `trucks` has two writers, and the split is load-bearing:
 
 - The **telematics feed** owns `current_location` / `location_updated_at`.
-- **Dispatchers** own label, capacity, `features`, `availability` and
-  `gps_device_id`, stamped with `details_updated_at`. `gps_device_id` looks
-  telematics-owned but isn't: Verizon never sets Reveal's Vehicle Number on
-  its own, so a dispatcher has to type it in here to match what's entered for
-  that vehicle in Reveal — the Fleet editor's "GPS matching" field, not the
-  read-only feed block.
+- **Dispatchers** own label, capacity, `features`, `availability` and the
+  matching keys, stamped with `details_updated_at`. `gps_device_id` /
+  `gps_esn` are normally filled by Sync from Geotab but stay editable in the
+  Fleet editor's "GPS matching" block — a swapped tracker has to be
+  correctable by hand.
 
 Never let a dispatcher edit bump the location timestamp — a stale fix would
 start looking fresh on the live map. That is why 0002 renamed the column.
@@ -931,10 +958,15 @@ front of HERE), and `fixOrderAddress` (writes a `manual` entry).
   `stop_visits` is the signal to review them against once there is real data.
 - **A truck parked at its final drop never auto-delivers** — the visit stays
   open because the truck never exits the ring. The manual button covers it.
-- GPS polling is capped by the **provider**, not by Vercel. Verizon asks for no
-  more than one call per vehicle every 3–5 minutes, and there is no fleet-wide
-  endpoint — so polling costs one HTTP call per truck per cycle. Vercel Cron's
-  one-minute floor is no longer the binding constraint; use the push webhook.
+- **Positions are a one-minute sample, not a stream.** Geotab has no push
+  feed; Vercel Cron's one-minute floor is the resolution. A drop shorter than
+  about two minutes can fall between polls and will need the manual button.
+  `GetFeed LogRecord` would recover the full track if that ever matters — it
+  is not used today.
+- **The Geotab field mapping has not been confirmed against the live
+  database.** `licensePlate`, `vehicleIdentificationNumber` and
+  `GetAddresses.formattedAddress` follow Geotab's docs; the sync preview shows
+  a raw record so the mapping can be checked on first run.
 
 ## Deployment (Vercel)
 
@@ -949,8 +981,10 @@ region setting only covers compute. `proxy.ts` is Routing Middleware and runs
 in all regions regardless, which is fine: it reads a cookie and redirects,
 touching no personal data.
 
-No cron entry yet — `/api/cron/gps` does not exist, and the push webhook is the
-preferred path anyway.
+**One cron:** `/api/cron/gps`, every minute, in `web/vercel.json` — the Geotab
+position poll. It needs `CRON_SECRET` set (Vercel sends it as a Bearer token)
+and a Pro plan for the per-minute schedule. The Cron Jobs tab of the Vercel
+project shows each run; `gps_poll_runs` shows what each one did.
 
 ## Conventions
 

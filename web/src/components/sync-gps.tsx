@@ -7,12 +7,12 @@ import { Badge, Button, Icon, cx } from "@/components/ui";
 import { syncGpsNow, type PollResult } from "@/lib/telematics/poll";
 
 /**
- * Manual "ask Reveal where everything is" button.
+ * Manual "ask Geotab where everything is" button.
  *
- * This is the **fallback** path, and the report it opens says so. A successful
- * sync here proves the pull API works; it proves nothing about whether the
- * push webhook is delivering, which is what the GPS feed card on Integrations
- * answers.
+ * Runs the same poll the cron does, on demand. A successful sync proves the
+ * Geotab login and the device matching work; it proves nothing about whether
+ * the scheduled poll is firing, which is what the GPS feed card on
+ * Integrations answers.
  */
 export function SyncGpsButton({ label = "Sync GPS" }: { label?: string }) {
   const router = useRouter();
@@ -24,7 +24,7 @@ export function SyncGpsButton({ label = "Sync GPS" }: { label?: string }) {
       <Button
         icon={pending ? "progress_activity" : "refresh"}
         disabled={pending}
-        title="Ask Reveal for each truck's current position"
+        title="Ask Geotab for every truck's current position"
         onClick={() =>
           startTransition(async () => {
             const result = await syncGpsNow();
@@ -44,8 +44,9 @@ export function SyncGpsButton({ label = "Sync GPS" }: { label?: string }) {
 /**
  * Result of a manual poll.
  *
- * Per truck rather than a single count: with one HTTP call per vehicle, a
- * partial failure is normal and "3 of 6 updated" is not enough to act on.
+ * Per truck rather than a single count: a truck whose device id matches
+ * nothing in Geotab fails on its own, and "3 of 6 updated" is not enough to
+ * act on.
  */
 function PollReport({
   result,
@@ -97,7 +98,7 @@ function PollReport({
           {result.lines.length > 0 ? (
             <ul className="divide-y divide-hairline">
               {result.lines.map((line) => (
-                <li key={line.vehicleNumber} className="flex items-start gap-3 py-2.5">
+                <li key={line.key} className="flex items-start gap-3 py-2.5">
                   <Badge
                     tone={
                       line.outcome === "updated"
@@ -121,11 +122,22 @@ function PollReport({
               ))}
             </ul>
           ) : null}
+
+          {result.unmatched.length > 0 ? (
+            <p className="mt-3 flex items-start gap-2 rounded-sm border border-hairline bg-surface-muted px-3 py-2.5 text-caption text-ink-muted">
+              <Icon name="info" className="mt-px text-[15px]" />
+              <span>
+                In Geotab but not in the fleet:{" "}
+                <span className="font-mono">{result.unmatched.join(", ")}</span>
+                . Run Sync from Geotab on the Fleet page to add them.
+              </span>
+            </p>
+          ) : null}
         </div>
 
         <footer className="flex items-center gap-2 border-t border-hairline px-5 py-3">
           <p className={cx("mr-auto text-caption text-ink-subtle")}>
-            Polling is the fallback. The push webhook is the intended path.
+            The same poll runs automatically every minute.
           </p>
           <Button onClick={onDismiss}>Close</Button>
         </footer>

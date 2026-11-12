@@ -209,7 +209,7 @@ export function FleetMap({
         <EmptyState
           icon="local_shipping"
           title="No trucks yet"
-          description="Add trucks on the Fleet page with their Reveal Vehicle Number in the GPS device field. Positions appear here as soon as the webhook receives a fix."
+          description="Run Sync from Geotab on the Fleet page to bring the vehicles in. Positions appear here on the next poll, within a minute."
         />
       </Card>
     );
@@ -243,7 +243,7 @@ export function FleetMap({
             <EmptyState
               icon="satellite_alt"
               title="No positions yet"
-              description="Every truck is waiting for its first GPS fix. Check that Vehicle Numbers are set in Reveal and that the webhook endpoint has been registered."
+              description="Every truck is waiting for its first GPS fix. Press Sync GPS, and check the GPS feed card on Integration Settings if nothing arrives."
             />
           ) : hereMapsKey ? (
             <HereCanvas

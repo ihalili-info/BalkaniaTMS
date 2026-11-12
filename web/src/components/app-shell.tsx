@@ -248,7 +248,7 @@ function Topbar({ stats }: { stats: ShellStats }) {
           </span>
           <span
             className="font-mono text-data-sm text-ok"
-            title="Verizon Connect Reveal GPS webhook"
+            title="Newest position from the Geotab poll"
           >
             {stats.newestFix
               ? relativeTime(stats.newestFix, new Date())

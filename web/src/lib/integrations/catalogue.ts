@@ -72,89 +72,21 @@ export const CONNECTORS: Connector[] = [
   },
   {
     id: "gps",
-    name: "Verizon Connect Reveal",
+    name: "Geotab",
     purpose:
-      "Truck positions, pushed per fix. Formerly Fleetmatics; portal at fim.eu.fleetmatics.com.",
+      "Truck positions from MyGeotab, polled once a minute for the whole fleet. Also the source of the vehicle list for Sync from Geotab.",
     icon: "satellite_alt",
     status: "not_configured",
     envVars: [
-      "FLEETMATICS_ENV",
-      "FLEETMATICS_APP_ID",
-      "FLEETMATICS_USERNAME",
-      "FLEETMATICS_PASSWORD",
-      "GPS_WEBHOOK_USER",
-      "GPS_WEBHOOK_SECRET",
-    ],
-    secrets: ["FLEETMATICS_PASSWORD", "GPS_WEBHOOK_SECRET"],
-    endpoint: "POST /api/webhooks/gps",
-    note: "The username and password below are the Reveal INTEGRATION USER from Verizon — not your developer-portal login. Mixing them up is the usual cause of a 401 on the token call. The webhook Basic-auth pair is separate again, and ours to choose.",
-    fields: [
-      {
-        key: "environment",
-        label: "API environment",
-        kind: "select",
-        help: "The segment in fim.api.<env>.fleetmatics.com. Verified as `eu` for this account.",
-        options: [
-          { value: "eu", label: "EU — fim.api.eu.fleetmatics.com" },
-          { value: "us", label: "US — fim.api.us.fleetmatics.com" },
-        ],
-      },
-      {
-        key: "app_id",
-        label: "Atmosphere App ID",
-        kind: "text",
-        help: "Developer portal → profile icon → My Apps → your app. Sent as atmosphere_app_id on every data call; without it they return 401. An identifier, not a secret.",
-        placeholder: "fleetmatics-p-eu-XXXXXXXX",
-      },
-      {
-        key: "poll_interval_minutes",
-        label: "Fallback poll interval",
-        kind: "number",
-        min: 3,
-        max: 60,
-        suffix: "min",
-        help: "Only used if the push webhook is off. Verizon asks for no more than one call per vehicle every 3–5 minutes, and there is no fleet-wide endpoint — so this costs one call per truck per cycle.",
-      },
-      {
-        key: "push_enabled",
-        label: "Use the push webhook",
-        kind: "toggle",
-        help: "Strongly preferred over polling. Turn off only while debugging.",
-      },
-    ],
-  },
-  {
-    id: "geotab",
-    name: "Geotab",
-    purpose:
-      "A second telematics option for truck positions, in case the fleet ever needs a provider besides Reveal. No truck is wired to it — today every truck comes from Reveal, and `trucks` has no column for which provider a given truck belongs to.",
-    icon: "radar",
-    status: "not_built",
-    envVars: [
-      "GEOTAB_SERVER",
       "GEOTAB_DATABASE",
       "GEOTAB_USERNAME",
       "GEOTAB_PASSWORD",
+      "CRON_SECRET",
     ],
-    secrets: ["GEOTAB_PASSWORD"],
-    endpoint: "POST https://<server>/apiv1 (JSON-RPC, method: Authenticate)",
-    note: "MyGeotab has no API-key concept — it authenticates as a MyGeotab user (database + username + password), returning a session id. Geotab's own service-account guidance is to create a dedicated, non-personal login scoped to the lowest security clearance the integration needs (View Only is usually enough for reading positions), rather than reusing a dispatcher's own account. No route or client exists yet.",
-    fields: [
-      {
-        key: "server",
-        label: "MyGeotab server",
-        kind: "text",
-        placeholder: "my.geotab.com",
-        help: "Authenticate first against my.geotab.com; the response's `path` names the actual server that database lives on, which belongs here afterwards — Geotab databases are not all on the same host.",
-      },
-      {
-        key: "database",
-        label: "Database name",
-        kind: "text",
-        placeholder: "e.g. balkania_tms",
-        help: "The MyGeotab company database — an internal identifier, not a display name. Not a secret.",
-      },
-    ],
+    secrets: ["GEOTAB_PASSWORD", "CRON_SECRET"],
+    endpoint: "GET /api/cron/gps → POST https://<server>/apiv1 (JSON-RPC)",
+    note: "MyGeotab has no API key — it signs in as a MyGeotab user (database + username + password) and gets a session that lasts 14 days, which is stored and reused. Geotab has no push feed, so a Vercel Cron job calls /api/cron/gps every minute; CRON_SECRET is what stops anyone else calling it, and a once-a-minute schedule needs a Vercel Pro plan. GEOTAB_SERVER is optional (defaults to my.geotab.com — the login reply names the real server). Use a dedicated service account with View Only clearance on the whole company group rather than a person's login: a password change signs the integration out. After a rejected login nothing retries for 15 minutes, so a wrong password cannot lock the account — press Test connections once it is corrected.",
+    fields: [],
   },
   {
     id: "whatsapp",
@@ -308,7 +240,7 @@ export const CONNECTORS: Connector[] = [
     envVars: ["TACHOGRAPH_API_KEY", "TACHOGRAPH_WEBHOOK_SECRET"],
     secrets: ["TACHOGRAPH_API_KEY", "TACHOGRAPH_WEBHOOK_SECRET"],
     endpoint: "POST /api/webhooks/tachograph",
-    note: "Reveal cannot supply this — its API offers PUT Hours of Use but no way to read duty. A separate provider is required.",
+    note: "Not wired to the GPS feed on purpose — position is not duty, and only the tachograph record is evidence of driving time. A separate source is required.",
     fields: [
       {
         key: "provider",
@@ -349,13 +281,7 @@ export const CONNECTORS: Connector[] = [
 
 /** Defaults applied when a connector has never been saved. */
 export const DEFAULT_CONFIG: Record<string, Record<string, string | number | boolean>> = {
-  gps: {
-    environment: "eu",
-    app_id: "",
-    poll_interval_minutes: 5,
-    push_enabled: true,
-  },
-  geotab: { server: "", database: "" },
+  gps: {},
   whatsapp: {
     template_language: "en",
     retention_days: 90,

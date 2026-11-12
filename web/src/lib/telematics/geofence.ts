@@ -19,7 +19,9 @@ const EMPTY: GeofenceOutcome = { autoDelivered: [], loadCompleted: false };
 /**
  * One GPS fix, evaluated against the truck's active load.
  *
- * Called from the webhook after a *newer* position has been stored. For each
+ * Called from the GPS poll: after a *newer* position has been stored, and —
+ * with the poll time — for a communicating truck whose position is unchanged,
+ * since a parked tracker stops logging and would otherwise never dwell. For each
  * undelivered stop it keeps the truck's `stop_visits` row (migration 0014):
  *
  *   inside the ring, no open visit   → open one
@@ -34,8 +36,8 @@ const EMPTY: GeofenceOutcome = { autoDelivered: [], loadCompleted: false };
  * for the dispatcher's manual button (documented).
  *
  * All side effects go through `supabase` (the service-role client on the
- * webhook path). Never throws: a geofence hiccup must not make Verizon retry a
- * fix that was already stored.
+ * poll path). Never throws: a geofence hiccup must not fail a poll whose
+ * positions were already stored.
  */
 export async function evaluateGeofence(
   supabase: SupabaseClient,
