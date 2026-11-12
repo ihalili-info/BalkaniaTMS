@@ -6,6 +6,7 @@ import { Icon, cx } from "@/components/ui";
 import type { TachoPollRun } from "@/lib/data/fleet";
 import type { Driver, Truck } from "@/lib/types";
 
+import { ArchivedList } from "./archived-list";
 import { DriversPanel, type DriverAssignment } from "./drivers-panel";
 import { FleetManager, type Assignment } from "./fleet-manager";
 import { GeotabDriverSync } from "./geotab-driver-sync";
@@ -14,12 +15,13 @@ import { GeotabSync } from "./geotab-sync";
 type Tab = "trucks" | "drivers";
 
 export function FleetTabs({
-  trucks,
+  trucks: allTrucks,
   truckAssignments,
-  drivers,
+  drivers: allDrivers,
   driverAssignments,
   tachoRun,
 }: {
+  /** Every truck, archived included (split below). */
   trucks: Truck[];
   truckAssignments: Record<string, Assignment>;
   drivers: Driver[];
@@ -27,6 +29,10 @@ export function FleetTabs({
   tachoRun: TachoPollRun | null;
 }) {
   const [tab, setTab] = useState<Tab>("trucks");
+  // Archived rows (migration 0026) arrive with the rest so they can be
+  // restored, but nothing live — cards, counts, pickers — sees them.
+  const trucks = allTrucks.filter((t) => t.archived_at === null);
+  const drivers = allDrivers.filter((d) => d.archived_at === null);
   // One clock for the render, so relative times inside it agree.
   const [now] = useState(() => new Date());
 
@@ -74,15 +80,48 @@ export function FleetTabs({
       </div>
 
       {tab === "trucks" ? (
-        <FleetManager trucks={trucks} assignments={truckAssignments} now={now} />
+        <>
+          <FleetManager
+            // FleetManager keeps its own copy of the list for optimistic
+            // edits; remount it when a restore or archive changes the set.
+            key={trucks.map((t) => t.id).join()}
+            trucks={trucks}
+            assignments={truckAssignments}
+            now={now}
+          />
+          <ArchivedList
+            kind="trucks"
+            items={allTrucks
+              .filter((t) => t.archived_at !== null)
+              .map((t) => ({
+                id: t.id,
+                title: t.license_plate,
+                subtitle: t.label ?? t.make_model,
+                archivedAt: t.archived_at as string,
+              }))}
+          />
+        </>
       ) : (
-        <DriversPanel
-          drivers={drivers}
-          trucks={trucks}
-          assignments={driverAssignments}
-          tachoRun={tachoRun}
-          now={now}
-        />
+        <>
+          <DriversPanel
+            drivers={drivers}
+            trucks={trucks}
+            assignments={driverAssignments}
+            tachoRun={tachoRun}
+            now={now}
+          />
+          <ArchivedList
+            kind="drivers"
+            items={allDrivers
+              .filter((d) => d.archived_at !== null)
+              .map((d) => ({
+                id: d.id,
+                title: d.full_name,
+                subtitle: d.tachograph_card_no,
+                archivedAt: d.archived_at as string,
+              }))}
+          />
+        </>
       )}
     </>
   );

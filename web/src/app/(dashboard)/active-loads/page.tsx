@@ -302,8 +302,19 @@ function LoadCard({
           />
           <LoadMenu
             load={load}
-            trucks={trucks}
-            drivers={drivers}
+            // The pickers list what is in service. A load whose own truck or
+            // driver has since been archived must still show it as selected,
+            // or editing the load would quietly swap it for the first option.
+            trucks={
+              load.truck && !trucks.some((t) => t.id === load.truck?.id)
+                ? [...trucks, load.truck]
+                : trucks
+            }
+            drivers={
+              load.driver && !drivers.some((d) => d.id === load.driver?.id)
+                ? [...drivers, load.driver]
+                : drivers
+            }
             unassignedOrders={unassignedOrders}
           />
         </div>

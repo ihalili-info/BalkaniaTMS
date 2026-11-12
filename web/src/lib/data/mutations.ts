@@ -33,7 +33,7 @@ import {
   type CachedLeg,
 } from "@/lib/routing/leg-cache";
 import { DEFAULT_FLEET_VEHICLE, vehicleForTruck } from "@/lib/routing/vehicle";
-import { getTrucks } from "@/lib/data/fleet";
+import { getAllTrucks } from "@/lib/data/fleet";
 import { coordKey } from "@/lib/format";
 import { DEPOT } from "@/lib/geo/reference";
 import { isVehicleType } from "@/lib/vehicle-types";
@@ -179,6 +179,113 @@ export async function deleteTruck(truckId: string): Promise<WriteResult> {
   } catch (e) {
     return { ok: false, message: (e as Error).message };
   }
+}
+
+/* --- archiving (migration 0026) --------------------------------------------- */
+
+/**
+ * Retires a truck or driver without deleting it.
+ *
+ * The answer to "this one has loads, so it cannot be deleted, but it is gone":
+ * the row stays so every past load still names what it ran in and who drove,
+ * and `getTrucks()` / `getDrivers()` stop offering it. Refused while it is on a
+ * planned or active load — that work has to be reassigned first, or a live
+ * load would point at something no screen shows.
+ */
+async function setArchived(
+  table: "trucks" | "drivers",
+  id: string,
+  archive: boolean,
+): Promise<WriteResult> {
+  try {
+    await requireSession();
+    const supabase = await createClient();
+    const column = table === "trucks" ? "truck_id" : "driver_id";
+
+    if (archive) {
+      const { data: live, error } = await supabase
+        .from("loads")
+        .select("id, status")
+        .eq(column, id)
+        .in("status", ["planned", "active"]);
+      if (error) return { ok: false, message: error.message };
+      if ((live ?? []).length > 0) {
+        const n = live!.length;
+        const what = table === "trucks" ? "truck" : "driver";
+        return {
+          ok: false,
+          message: `This ${what} is on ${n} planned or active load${n === 1 ? "" : "s"}. Reassign ${n === 1 ? "it" : "them"} first — an archived ${what} is hidden from the board.`,
+        };
+      }
+    }
+
+    const { error } = await supabase
+      .from(table)
+      .update({ archived_at: archive ? new Date().toISOString() : null })
+      .eq("id", id);
+    if (error) return { ok: false, message: error.message };
+
+    // A retired truck is nobody's planning default any more.
+    if (archive && table === "trucks") {
+      await supabase
+        .from("drivers")
+        .update({ assigned_truck_id: null })
+        .eq("assigned_truck_id", id);
+    }
+
+    revalidatePath("/fleet");
+    revalidatePath("/live-fleet-map");
+    revalidatePath("/active-loads");
+    revalidatePath("/orders-queue");
+    return { ok: true, message: null };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
+}
+
+export async function archiveTruck(truckId: string): Promise<WriteResult> {
+  return setArchived("trucks", truckId, true);
+}
+export async function restoreTruck(truckId: string): Promise<WriteResult> {
+  return setArchived("trucks", truckId, false);
+}
+export async function archiveDriver(driverId: string): Promise<WriteResult> {
+  return setArchived("drivers", driverId, true);
+}
+export async function restoreDriver(driverId: string): Promise<WriteResult> {
+  return setArchived("drivers", driverId, false);
+}
+
+/**
+ * Refuses putting new work on an archived truck or driver. The pickers never
+ * offer one, but a stale page can still post its id.
+ */
+async function archivedRefusal(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  truckId: string | null,
+  driverId: string | null,
+): Promise<string | null> {
+  if (truckId) {
+    const { data } = await supabase
+      .from("trucks")
+      .select("license_plate, archived_at")
+      .eq("id", truckId)
+      .maybeSingle();
+    if (data?.archived_at) {
+      return `${data.license_plate} is archived and cannot be given work. Restore it on the Fleet page first.`;
+    }
+  }
+  if (driverId) {
+    const { data } = await supabase
+      .from("drivers")
+      .select("full_name, archived_at")
+      .eq("id", driverId)
+      .maybeSingle();
+    if (data?.archived_at) {
+      return `${data.full_name} is archived and cannot be given work. Restore them on the Fleet page first.`;
+    }
+  }
+  return null;
 }
 
 /* --- orders ------------------------------------------------------------------ */
@@ -604,6 +711,8 @@ export async function createLoad(
         loadId: null,
       };
     }
+    const archived = await archivedRefusal(supabase, input.truckId, input.driverId);
+    if (archived) return { ok: false, message: archived, loadId: null };
 
     // Guard against two dispatchers planning the same order into two loads.
     const { data: alreadyOn, error: clashError } = await selectInChunks<
@@ -1007,6 +1116,20 @@ export async function updateLoad(
     if (input.orderIds.length === 0) {
       return { ok: false, message: "A load needs at least one stop." };
     }
+
+    // Moving a load *onto* an archived truck or driver is refused; a past load
+    // that already names one can still be edited as it is.
+    const { data: current } = await supabase
+      .from("loads")
+      .select("truck_id, driver_id")
+      .eq("id", loadId)
+      .maybeSingle();
+    const archived = await archivedRefusal(
+      supabase,
+      input.truckId !== current?.truck_id ? input.truckId : null,
+      input.driverId !== current?.driver_id ? input.driverId : null,
+    );
+    if (archived) return { ok: false, message: archived };
 
     // Orders being added must not already sit on another load.
     const currentOrderIds = new Set((existing ?? []).map((i) => i.order_id));
@@ -1849,7 +1972,7 @@ export async function routePlannedRun(
     if (stops.length === 0) return none("None of these stops has coordinates.");
 
     const truck = truckId
-      ? ((await getTrucks()).find((t) => t.id === truckId) ?? null)
+      ? ((await getAllTrucks()).find((t) => t.id === truckId) ?? null)
       : null;
     const depot: LatLng = { lat: DEPOT.lat, lng: DEPOT.lng };
 
@@ -1947,7 +2070,7 @@ export async function routeActiveLoad(loadId: string): Promise<LoadRouteInfo> {
     if (located.length === 0) return none("None of this load's stops has coordinates.");
 
     const truck = load.truck_id
-      ? ((await getTrucks()).find((t) => t.id === load.truck_id) ?? null)
+      ? ((await getAllTrucks()).find((t) => t.id === load.truck_id) ?? null)
       : null;
     const vehicle = vehicleForTruck(truck);
     const depot: LatLng = { lat: DEPOT.lat, lng: DEPOT.lng };

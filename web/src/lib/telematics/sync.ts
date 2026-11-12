@@ -86,7 +86,7 @@ export async function planVehicleSync(): Promise<SyncPlan> {
     const supabase = await createClient();
     const { data: existing, error } = await supabase
       .from("trucks")
-      .select("id, gps_device_id, gps_esn, license_plate, label");
+      .select("id, gps_device_id, gps_esn, license_plate, label, archived_at");
     if (error) return { ...EMPTY, message: error.message };
 
     const trucks = existing ?? [];
@@ -161,8 +161,11 @@ export async function planVehicleSync(): Promise<SyncPlan> {
       ok: true,
       message: null,
       rows,
+      // An archived truck is expected to be gone from Geotab; not news.
+      // It still takes part in matching above, so its old device id can
+      // never come back as a duplicate row.
       missingFromGeotab: trucks
-        .filter((t) => !claimed.has(t.id))
+        .filter((t) => !claimed.has(t.id) && !t.archived_at)
         .map((t) => t.license_plate),
       inactive,
       untracked,

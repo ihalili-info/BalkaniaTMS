@@ -88,17 +88,23 @@ export async function pollGeotabTachograph(
   try {
     const [rows, driversRes] = await Promise.all([
       fetchDrivingTimeStatus(config, sessionStore(supabase), options),
-      supabase
-        .from("drivers")
-        .select("id, geotab_user_id")
-        .not("geotab_user_id", "is", null),
+      supabase.from("drivers").select("*").not("geotab_user_id", "is", null),
     ]);
     if (driversRes.error) {
       return finish({ ...EMPTY, statuses: rows.length, message: driversRes.error.message });
     }
 
+    // Archived drivers (0026) are left out: their snapshot is not written,
+    // and they do not count as unmatched either.
+    const archivedUsers = new Set(
+      (driversRes.data ?? [])
+        .filter((d) => d.archived_at)
+        .map((d) => d.geotab_user_id as string),
+    );
     const driverByUser = new Map(
-      (driversRes.data ?? []).map((d) => [d.geotab_user_id as string, d.id as string]),
+      (driversRes.data ?? [])
+        .filter((d) => !d.archived_at)
+        .map((d) => [d.geotab_user_id as string, d.id as string]),
     );
 
     let updated = 0;
@@ -115,6 +121,7 @@ export async function pollGeotabTachograph(
         continue;
       }
       const s = result.snapshot;
+      if (archivedUsers.has(s.geotabUserId)) continue;
       const driverId = driverByUser.get(s.geotabUserId);
       if (!driverId) {
         unmatched += 1;

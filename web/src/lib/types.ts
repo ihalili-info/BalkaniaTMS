@@ -80,6 +80,9 @@ export interface Truck {
   gps_sequence_id: number | null;
   /** Reverse-geocoded by Geotab with each new position; null if that failed. */
   last_known_address: string | null;
+
+  /** Retired (migration 0026). Kept for load history, hidden everywhere live. */
+  archived_at: string | null;
 }
 
 /* --- drivers (migration 0003) --------------------------------------------- */
@@ -128,6 +131,9 @@ export interface Driver {
   driving_seconds_fortnight: number | null;
   /** Today's ceiling as the tachograph reports it (9 h or 10 h). */
   daily_driving_limit_seconds: number | null;
+
+  /** No longer driving for the fleet (migration 0026). Kept for load history. */
+  archived_at: string | null;
 }
 
 /**

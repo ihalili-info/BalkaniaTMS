@@ -23,7 +23,7 @@ import {
   formatDuration,
 } from "@/lib/driver-hours";
 import type { TachoPollRun } from "@/lib/data/fleet";
-import { deleteDriver } from "@/lib/data/mutations";
+import { archiveDriver, deleteDriver } from "@/lib/data/mutations";
 import { formatDateFull, relativeTime } from "@/lib/format";
 import type { Driver, Truck } from "@/lib/types";
 
@@ -468,6 +468,12 @@ function DriverDeleteConfirm({
                 ? `Currently on ${assignment.reference}${assignment.plate ? ` · ${assignment.plate}` : ""}. Reassign or remove them from that load first — a driver on a load cannot be deleted.`
                 : "This cannot be undone. A driver with any load recorded against them — past or present — cannot be deleted; that record is who the CMR names and who the duty counters belong to."}
             </p>
+            <p className="mt-2 text-body-sm text-ink-muted">
+              <strong className="font-medium text-ink">Archive</strong> instead
+              if they no longer drive for you: they leave the Drivers tab and
+              the planners, their past loads still name them, and they can be
+              restored.
+            </p>
           </div>
         </div>
 
@@ -484,6 +490,24 @@ function DriverDeleteConfirm({
         <footer className="flex items-center gap-2 border-t border-hairline px-6 py-3">
           <Button onClick={onClose} className="mr-auto">
             Cancel
+          </Button>
+          <Button
+            icon="inventory_2"
+            disabled={pending}
+            onClick={() =>
+              startTransition(async () => {
+                const result = await archiveDriver(driver.id);
+                if (result.ok) {
+                  // Same refresh as a delete: the card leaves, the archive
+                  // list (server props) gains it.
+                  onDeleted();
+                } else {
+                  setError(result.message ?? "Could not archive.");
+                }
+              })
+            }
+          >
+            Archive
           </Button>
           <Button
             variant="danger"

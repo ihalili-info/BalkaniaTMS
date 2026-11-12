@@ -38,7 +38,14 @@ const point = (row: GeoRow): LatLng | null =>
 
 /* --- trucks ----------------------------------------------------------------- */
 
-export const getTrucks = cache(async (): Promise<Truck[]> => {
+/**
+ * Every truck, archived ones included (migration 0026).
+ *
+ * Only for resolving history — a load still names the truck it ran in after
+ * that truck is retired — and for the Fleet page's archive list. Anything
+ * that offers a truck for work, or draws the fleet, uses `getTrucks()`.
+ */
+export const getAllTrucks = cache(async (): Promise<Truck[]> => {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("trucks_geo")
@@ -73,12 +80,19 @@ export const getTrucks = cache(async (): Promise<Truck[]> => {
     adr_classes: row.adr_classes ?? [],
     gps_sequence_id: row.gps_sequence_id,
     last_known_address: row.last_known_address,
+    archived_at: row.archived_at ?? null,
   }));
 });
 
+/** Trucks in service. Archived ones are left out. */
+export const getTrucks = cache(async (): Promise<Truck[]> =>
+  (await getAllTrucks()).filter((t) => t.archived_at === null),
+);
+
 /* --- drivers ---------------------------------------------------------------- */
 
-export const getDrivers = cache(async (): Promise<Driver[]> => {
+/** Every driver, archived ones included — see `getAllTrucks`. */
+export const getAllDrivers = cache(async (): Promise<Driver[]> => {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("drivers")
@@ -86,8 +100,16 @@ export const getDrivers = cache(async (): Promise<Driver[]> => {
     .order("full_name");
 
   if (error) throw new Error(`Could not load drivers: ${error.message}`);
-  return (data ?? []) as Driver[];
+  return ((data ?? []) as Driver[]).map((d) => ({
+    ...d,
+    archived_at: d.archived_at ?? null,
+  }));
 });
+
+/** Drivers still working. Archived ones are left out. */
+export const getDrivers = cache(async (): Promise<Driver[]> =>
+  (await getAllDrivers()).filter((d) => d.archived_at === null),
+);
 
 /** Latest tachograph poll (migration 0025). */
 export interface TachoPollRun {
@@ -265,8 +287,9 @@ const loadsFor = cache(async (routedEtas: boolean): Promise<LoadView[]> => {
           "id, truck_id, status, created_at, driver_id, origin_country, cmr_number, load_items(id, load_id, order_id, stop_sequence, delivered_at)",
         )
         .order("created_at", { ascending: false }),
-      getTrucks(),
-      getDrivers(),
+      // All, archived included: a past load still names what it ran in.
+      getAllTrucks(),
+      getAllDrivers(),
       getOrders(),
     ],
   );

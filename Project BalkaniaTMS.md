@@ -234,6 +234,12 @@ ALTER TABLE drivers
   ADD COLUMN driving_seconds_fortnight INTEGER,     -- Art. 6(3) 90 h; NULL = no reading
   ADD COLUMN daily_driving_limit_seconds INTEGER;   -- 9 h / 10 h as the tachograph sees today
 
+-- 7d. Archiving (migration 0026). A truck or driver with load history cannot
+-- be deleted; it is retired instead — kept for history, hidden from planning,
+-- the map and the polls. NULL = in service. trucks_geo exposes it too.
+ALTER TABLE trucks  ADD COLUMN archived_at TIMESTAMPTZ;
+ALTER TABLE drivers ADD COLUMN archived_at TIMESTAMPTZ;
+
 -- One row per tachograph poll, same posture as gps_poll_runs: counts only,
 -- not personal data, pruned to 14 days.
 CREATE TABLE tacho_poll_runs (

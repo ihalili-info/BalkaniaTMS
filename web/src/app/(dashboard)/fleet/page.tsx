@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 
 import { Button, Page, PageHeader } from "@/components/ui";
 import {
-  getDrivers,
+  getAllDrivers,
+  getAllTrucks,
   getLatestTachoRun,
   getLoads,
-  getTrucks,
   loadForDriver,
   loadForTruck,
 } from "@/lib/data/fleet";
@@ -18,8 +18,9 @@ export const metadata: Metadata = { title: "Fleet" };
 
 export default async function FleetPage() {
   const [trucks, drivers, loads, tachoRun] = await Promise.all([
-    getTrucks(),
-    getDrivers(),
+    // Archived ones too: FleetTabs splits them into their own list.
+    getAllTrucks(),
+    getAllDrivers(),
     getLoads(),
     getLatestTachoRun(),
   ]);

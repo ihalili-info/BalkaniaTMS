@@ -177,11 +177,9 @@ export async function pollGeotabPositions(
 
     const [statusRows, trucksRes, activeRes] = await Promise.all([
       fetchDeviceStatus(config, store),
-      supabase
-        .from("trucks_geo")
-        .select(
-          "id, license_plate, gps_device_id, gps_esn, lat, lng, location_updated_at",
-        ),
+      // `*` rather than a column list so the poll keeps running if it is
+      // deployed before migration 0026 adds `archived_at`.
+      supabase.from("trucks_geo").select("*"),
       supabase.from("loads").select("truck_id").eq("status", "active"),
     ]);
     devicesSeen = statusRows.length;
@@ -189,7 +187,10 @@ export async function pollGeotabPositions(
     if (trucksRes.error) {
       return finish({ ...EMPTY, message: trucksRes.error.message });
     }
-    const trucks = (trucksRes.data ?? []) as TruckRow[];
+    // Archived trucks (0026) are retired: no position, no geofence, no line.
+    const trucks = ((trucksRes.data ?? []) as (TruckRow & {
+      archived_at?: string | null;
+    })[]).filter((t) => !t.archived_at);
     if (trucks.length === 0) {
       return finish({
         ...EMPTY,

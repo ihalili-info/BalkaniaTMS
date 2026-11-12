@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
 
 import {
@@ -15,6 +16,7 @@ import {
   cx,
 } from "@/components/ui";
 import {
+  archiveTruck,
   deleteTruck,
   updateTruck as persistTruck,
 } from "@/lib/data/mutations";
@@ -270,6 +272,7 @@ export function FleetManager({
   assignments: Record<string, Assignment>;
   now: Date;
 }) {
+  const router = useRouter();
   const [fleet, setFleet] = useState<Truck[]>(trucks);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -519,6 +522,12 @@ export function FleetManager({
             setFleet((prev) => prev.filter((t) => t.id !== deleting.id));
             setDeletingId(null);
           }}
+          onArchived={() => {
+            setFleet((prev) => prev.filter((t) => t.id !== deleting.id));
+            setDeletingId(null);
+            // The archived list is rendered from server props.
+            router.refresh();
+          }}
         />
       ) : null}
     </>
@@ -530,12 +539,14 @@ function TruckDeleteConfirm({
   assignment,
   onClose,
   onDeleted,
+  onArchived,
 }: {
   truck: Truck;
   /** Current (not-yet-completed) load, if any — known from props, no extra fetch. */
   assignment: Assignment;
   onClose: () => void;
   onDeleted: () => void;
+  onArchived: () => void;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -574,6 +585,11 @@ function TruckDeleteConfirm({
                 ? `Currently on ${assignment.reference}${assignment.driver ? ` · ${assignment.driver}` : ""}. Reassign or remove it from that load first — a truck on a load cannot be deleted.`
                 : "This cannot be undone. A truck with any load recorded against it — past or present — cannot be deleted; that record is what the CMR names and what the job was actually run in."}
             </p>
+            <p className="mt-2 text-body-sm text-ink-muted">
+              <strong className="font-medium text-ink">Archive</strong> instead
+              to retire it: it leaves the fleet, the planners and the map, its
+              past loads still show it, and it can be restored.
+            </p>
           </div>
         </div>
 
@@ -590,6 +606,22 @@ function TruckDeleteConfirm({
         <footer className="flex items-center gap-2 border-t border-hairline px-6 py-3">
           <Button onClick={onClose} className="mr-auto">
             Cancel
+          </Button>
+          <Button
+            icon="inventory_2"
+            disabled={pending}
+            onClick={() =>
+              startTransition(async () => {
+                const result = await archiveTruck(truck.id);
+                if (result.ok) {
+                  onArchived();
+                } else {
+                  setError(result.message ?? "Could not archive.");
+                }
+              })
+            }
+          >
+            Archive
           </Button>
           <Button
             variant="danger"

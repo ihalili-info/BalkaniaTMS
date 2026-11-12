@@ -109,6 +109,8 @@ keep it and `supabase/migrations/` in sync.
     poll's join key), `driving_seconds_fortnight` (Art. 6(3) 90 h) and
     `daily_driving_limit_seconds` (today's 9 h / 10 h ceiling), plus
     `tacho_poll_runs` — same posture as `gps_poll_runs`, counts only.
+  - `0026_archive_fleet.sql` — `trucks.archived_at` / `drivers.archived_at`
+    (also appended to `trucks_geo`). See "Archiving trucks and drivers".
   - `0021_route_leg_cache.sql` — `route_leg_cache`: the *other* half of the
     same mistake. The auto-planner's matrix legs were held only in a
     module-level object in one browser tab, so a refresh re-bought the lot and
@@ -767,6 +769,27 @@ menu on each load card.
   delivery occurred and that a customer was told about it.
 - Removed and deleted orders revert to `pending` and reappear in the Orders
   Queue. The work is never lost, only the plan.
+
+## Archiving trucks and drivers
+
+A truck or driver with any load history **cannot be deleted** (`deleteTruck` /
+`deleteDriver`) — the load is what the CMR names and what the job ran in.
+**Archive** (migration 0026, `archived_at`) is how one is retired: offered in
+the same delete dialog, undone from the "Archived" list under each Fleet tab.
+
+- **Two readers.** `getTrucks()` / `getDrivers()` return what is in service —
+  every picker, the map, the shell counts. `getAllTrucks()` / `getAllDrivers()`
+  include archived rows and are only for **resolving history** (`getLoads`,
+  routing an existing load) and the Fleet page's archive list. Offering work
+  from the `All` readers is the bug to avoid.
+- **Refused while on a planned or active load**; `createLoad` / `updateLoad`
+  refuse moving work *onto* an archived truck or driver (a load that already
+  names one still edits as it is). Archiving a truck clears it as any
+  driver's `assigned_truck_id`.
+- **The polls skip archived rows** (filtered in code, not in the query, so a
+  deploy ahead of the migration cannot break the GPS feed). The Geotab syncs
+  still *match* archived rows — so a retired truck's device id never comes
+  back as a duplicate — but don't list them as "missing from Geotab".
 
 ## Finishing a load
 

@@ -105,7 +105,7 @@ export async function planDriverSync(): Promise<DriverSyncPlan> {
     const supabase = await createClient();
     const { data: existing, error } = await supabase
       .from("drivers")
-      .select("id, full_name, tachograph_card_no, geotab_user_id");
+      .select("id, full_name, tachograph_card_no, geotab_user_id, archived_at");
     if (error) return { ...EMPTY, message: error.message };
 
     const ours = existing ?? [];
@@ -174,7 +174,10 @@ export async function planDriverSync(): Promise<DriverSyncPlan> {
       ok: true,
       message: null,
       rows,
-      missingFromGeotab: ours.filter((d) => !claimed.has(d.id)).map((d) => d.full_name),
+      // Archived drivers are expected to be gone from Geotab; not news.
+      missingFromGeotab: ours
+        .filter((d) => !claimed.has(d.id) && !d.archived_at)
+        .map((d) => d.full_name),
       inactive,
       tachoNote,
     };
