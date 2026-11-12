@@ -22,6 +22,7 @@ import {
   driverHours,
   formatDuration,
 } from "@/lib/driver-hours";
+import type { TachoPollRun } from "@/lib/data/fleet";
 import { deleteDriver } from "@/lib/data/mutations";
 import { formatDateFull, relativeTime } from "@/lib/format";
 import type { Driver, Truck } from "@/lib/types";
@@ -162,7 +163,13 @@ function DriverCard({
                 <dd className="mt-0.5 font-mono text-data-sm tabular text-ink">
                   {formatDuration(hours.secondsUntilWeeklyLimit)}
                   <span className="ml-1 text-ink-subtle">
-                    / {formatDuration(WEEKLY_DRIVING_LIMIT_S)}
+                    {/* The two-week 90 h cap can bind before the 56 h week —
+                        say which one the figure is measured against. */}
+                    {hours.secondsUntilFortnightLimit !== null &&
+                    hours.secondsUntilFortnightLimit <
+                      WEEKLY_DRIVING_LIMIT_S - driver.driving_seconds_this_week
+                      ? `· 90 h / 2 wk`
+                      : `/ ${formatDuration(WEEKLY_DRIVING_LIMIT_S)}`}
                   </span>
                 </dd>
               </div>
@@ -242,11 +249,14 @@ export function DriversPanel({
   drivers,
   trucks,
   assignments,
+  tachoRun,
   now,
 }: {
   drivers: Driver[];
   trucks: Truck[];
   assignments: Record<string, DriverAssignment>;
+  /** Latest tachograph poll — null before migration 0025 or any poll. */
+  tachoRun: TachoPollRun | null;
   now: Date;
 }) {
   const withDuty = drivers.filter((d) => d.duty_synced_at !== null);
@@ -301,7 +311,11 @@ export function DriversPanel({
         <StatTile
           label="Tacho sync"
           value={lastSync ? relativeTime(lastSync, now) : "—"}
-          hint="Last duty snapshot pulled"
+          hint={
+            tachoRun && !tachoRun.ok
+              ? "Latest tachograph poll failed"
+              : "Last duty snapshot pulled"
+          }
           icon="sync"
         />
       </div>
@@ -310,11 +324,12 @@ export function DriversPanel({
         <Icon name="badge" className="text-[20px] text-ink-subtle" />
         <div className="min-w-0 flex-1">
           <p className="text-body-sm font-medium text-ink">
-            Drivers are entered here, not synced
+            Driving time comes from the tachograph, through Geotab
           </p>
           <p className="text-caption text-ink-muted">
-            The Geotab sync does not pull driver records, so there is nothing to
-            pull. Adding them here is what lets a load carry a named driver.
+            Sync from Geotab links each Geotab driver to a driver here, matched
+            on tachograph card. Their counters then refresh every minute. A
+            driver added by hand gets no driving time until they are linked.
           </p>
         </div>
         <Button variant="primary" icon="person_add" onClick={() => setEditing(null)}>
@@ -322,12 +337,32 @@ export function DriversPanel({
         </Button>
       </div>
 
+      {tachoRun && !tachoRun.ok ? (
+        <p className="mb-4 flex items-start gap-2 rounded-sm border border-warn-border bg-warn-soft px-3 py-2.5 text-body-sm text-ink-muted">
+          <Icon name="warning" className="mt-px text-[17px] text-warn" />
+          <span>
+            The latest tachograph poll ({relativeTime(tachoRun.ran_at, now)})
+            failed: {tachoRun.error ?? "unknown error"}. Driving time below is
+            as of the last successful read.
+          </span>
+        </p>
+      ) : tachoRun && tachoRun.unmatched > 0 ? (
+        <p className="mb-4 flex items-start gap-2 rounded-sm border border-hairline bg-surface-muted px-3 py-2.5 text-caption text-ink-muted">
+          <Icon name="info" className="mt-px text-[15px]" />
+          <span>
+            Geotab has driving time for {tachoRun.unmatched} driver
+            {tachoRun.unmatched === 1 ? "" : "s"} not linked here. Run Sync from
+            Geotab to bring them in.
+          </span>
+        </p>
+      ) : null}
+
       {drivers.length === 0 ? (
         <Card>
           <EmptyState
             icon="badge"
             title="No drivers yet"
-            description="Add your drivers with their tachograph card numbers. A load cannot show driving time, or be sent a route on WhatsApp, without one."
+            description="Sync from Geotab to bring in drivers with their tachograph cards, or add them by hand. A load cannot show driving time, or be sent a route on WhatsApp, without one."
           />
         </Card>
       ) : (
@@ -377,7 +412,8 @@ export function DriversPanel({
       <p className="mt-4 flex items-start gap-2 text-caption text-ink-subtle">
         <Icon name="gavel" className="mt-px text-[15px]" />
         Driving time and rest under Regulation (EC) No 561/2006 — 4h30 driving
-        before a 45 min break, 9h a day (10h twice weekly), 56h a week. Retained
+        before a 45 min break, 9h a day (10h twice weekly), 56h a week, 90h over
+        two weeks. Retained
         in UK and NI law with the same figures. These counters are a planning
         aid; the tachograph record is the legal evidence.
       </p>

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 
 import { createServiceClient } from "@/lib/supabase/service";
 import { pollGeotabPositions } from "@/lib/telematics/geotab-poll";
+import { pollGeotabTachograph } from "@/lib/telematics/tacho-poll";
 
 /**
  * The GPS position poll, driven by Vercel Cron (`web/vercel.json`, every
@@ -53,7 +54,13 @@ export async function GET(request: Request) {
     return Response.json({ error: "database not configured" }, { status: 503 });
   }
 
-  const result = await pollGeotabPositions(createServiceClient(), "cron");
+  const supabase = createServiceClient();
+  const result = await pollGeotabPositions(supabase, "cron");
+
+  // Driver duty rides on the same minute and the same Geotab session. It is
+  // logged to its own table and never affects this route's status: a missing
+  // tachograph licence must not turn the GPS feed red.
+  const tacho = await pollGeotabTachograph(supabase, "cron");
 
   // A stop flipping to delivered changes the dispatch board, the queue and the
   // map. Position-only updates do not — those pages read the live position on
@@ -74,6 +81,7 @@ export async function GET(request: Request) {
       rejected: result.rejected,
       unmatched: result.unmatched.length,
       autoDelivered: result.autoDelivered,
+      tacho: { ok: tacho.ok, error: tacho.message, updated: tacho.updated },
     },
     // A failed poll is already in `gps_poll_runs`; the status is for the
     // Vercel cron log, where a red row is the quickest signal.

@@ -28,6 +28,9 @@ export const MAX_EXTENDED_DAYS_PER_WEEK = 2;
 /** Art. 6(2) — 56h in a fixed week. */
 export const WEEKLY_DRIVING_LIMIT_S = 56 * H;
 
+/** Art. 6(3) — 90h across any two consecutive weeks. */
+export const FORTNIGHT_DRIVING_LIMIT_S = 90 * H;
+
 /** Art. 8 — 11h regular daily rest, reducible to 9h. */
 export const DAILY_REST_S = 11 * H;
 
@@ -44,7 +47,10 @@ export interface DriverHours {
   secondsUntilDailyLimit: number;
   /** 9h normally; 10h if this driver still has an extension left this week. */
   dailyLimitSeconds: number;
+  /** Against 56 h — and against 90 h over two weeks when that reading exists. */
   secondsUntilWeeklyLimit: number;
+  /** Null when the feed gave no two-week figure. */
+  secondsUntilFortnightLimit: number | null;
   /** The binding constraint — the smallest of the three. */
   secondsOfDrivingLeft: number;
   /** Whether a 10h day is still available under Art. 6(1). */
@@ -57,6 +63,11 @@ export interface DriverHours {
  * both weekly extensions is capped at 9h; one who has not may run to 10h.
  */
 export function dailyLimitFor(driver: Driver): number {
+  // The tachograph feed reports today's ceiling directly; trust it over the
+  // count, which cannot tell "extended today" from "extension still spare".
+  if (driver.daily_driving_limit_seconds != null) {
+    return driver.daily_driving_limit_seconds;
+  }
   return driver.extended_days_this_week < MAX_EXTENDED_DAYS_PER_WEEK
     ? EXTENDED_DAILY_LIMIT_S
     : DAILY_DRIVING_LIMIT_S;
@@ -73,9 +84,13 @@ export function driverHours(driver: Driver): DriverHours {
     0,
     dailyLimitSeconds - driver.driving_seconds_today,
   );
-  const secondsUntilWeeklyLimit = Math.max(
-    0,
-    WEEKLY_DRIVING_LIMIT_S - driver.driving_seconds_this_week,
+  const secondsUntilFortnightLimit =
+    driver.driving_seconds_fortnight == null
+      ? null
+      : Math.max(0, FORTNIGHT_DRIVING_LIMIT_S - driver.driving_seconds_fortnight);
+  const secondsUntilWeeklyLimit = Math.min(
+    Math.max(0, WEEKLY_DRIVING_LIMIT_S - driver.driving_seconds_this_week),
+    secondsUntilFortnightLimit ?? Infinity,
   );
 
   const secondsOfDrivingLeft = Math.min(
@@ -90,9 +105,11 @@ export function driverHours(driver: Driver): DriverHours {
   if (secondsUntilDailyLimit === 0 || secondsUntilWeeklyLimit === 0) {
     level = "limit_reached";
     headline =
-      secondsUntilWeeklyLimit === 0
-        ? "Weekly 56 h driving limit reached"
-        : "Daily driving limit reached — needs a daily rest";
+      secondsUntilWeeklyLimit > 0
+        ? "Daily driving limit reached — needs a daily rest"
+        : secondsUntilFortnightLimit === 0
+          ? "Two-week 90 h driving limit reached"
+          : "Weekly 56 h driving limit reached";
   } else if (secondsUntilBreak === 0) {
     level = "break_due";
     headline = "45 min break due now";
@@ -113,9 +130,12 @@ export function driverHours(driver: Driver): DriverHours {
     secondsUntilDailyLimit,
     dailyLimitSeconds,
     secondsUntilWeeklyLimit,
+    secondsUntilFortnightLimit,
     secondsOfDrivingLeft,
     extensionAvailable:
-      driver.extended_days_this_week < MAX_EXTENDED_DAYS_PER_WEEK,
+      driver.daily_driving_limit_seconds != null
+        ? driver.daily_driving_limit_seconds > DAILY_DRIVING_LIMIT_S
+        : driver.extended_days_this_week < MAX_EXTENDED_DAYS_PER_WEEK,
     headline,
   };
 }

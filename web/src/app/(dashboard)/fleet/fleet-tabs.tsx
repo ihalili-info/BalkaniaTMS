@@ -3,10 +3,12 @@
 import { useState } from "react";
 
 import { Icon, cx } from "@/components/ui";
+import type { TachoPollRun } from "@/lib/data/fleet";
 import type { Driver, Truck } from "@/lib/types";
 
 import { DriversPanel, type DriverAssignment } from "./drivers-panel";
 import { FleetManager, type Assignment } from "./fleet-manager";
+import { GeotabDriverSync } from "./geotab-driver-sync";
 import { GeotabSync } from "./geotab-sync";
 
 type Tab = "trucks" | "drivers";
@@ -16,11 +18,13 @@ export function FleetTabs({
   truckAssignments,
   drivers,
   driverAssignments,
+  tachoRun,
 }: {
   trucks: Truck[];
   truckAssignments: Record<string, Assignment>;
   drivers: Driver[];
   driverAssignments: Record<string, DriverAssignment>;
+  tachoRun: TachoPollRun | null;
 }) {
   const [tab, setTab] = useState<Tab>("trucks");
   // One clock for the render, so relative times inside it agree.
@@ -61,16 +65,12 @@ export function FleetTabs({
           ))}
         </div>
 
-        {/* The Geotab sync only pulls vehicles — there is no driver roster to pull,
-            so this button only ever makes sense on the Trucks tab. Showing it
-            globally (it used to sit in the page header) let a dispatcher click
-            it from Drivers and get a vehicle-only dialog that did nothing for
-            what they were looking at. */}
-        {tab === "trucks" ? (
-          <div className="pb-2">
-            <GeotabSync />
-          </div>
-        ) : null}
+        {/* One sync per tab: vehicles on Trucks, drivers (for the tachograph
+            feed) on Drivers. They pull different things, so each dialog only
+            ever appears beside what it changes. */}
+        <div className="pb-2">
+          {tab === "trucks" ? <GeotabSync /> : <GeotabDriverSync />}
+        </div>
       </div>
 
       {tab === "trucks" ? (
@@ -80,6 +80,7 @@ export function FleetTabs({
           drivers={drivers}
           trucks={trucks}
           assignments={driverAssignments}
+          tachoRun={tachoRun}
           now={now}
         />
       )}

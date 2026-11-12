@@ -120,6 +120,14 @@ export interface Driver {
   extended_days_this_week: number;
   driving_seconds_this_week: number;
   duty_synced_at: string | null;
+
+  /* Migration 0025 — the Geotab tachograph feed. */
+  /** MyGeotab user id; the tachograph poll's join key. */
+  geotab_user_id: string | null;
+  /** Art. 6(3) two-week driving time. Null = no reading, not zero. */
+  driving_seconds_fortnight: number | null;
+  /** Today's ceiling as the tachograph reports it (9 h or 10 h). */
+  daily_driving_limit_seconds: number | null;
 }
 
 /**

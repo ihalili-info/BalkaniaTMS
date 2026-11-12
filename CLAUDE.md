@@ -105,6 +105,10 @@ keep it and `supabase/migrations/` in sync.
     A van with no dimensions recorded routes on van defaults (3.5 t / 2.8 m /
     6 m, `DEFAULT_VAN_VEHICLE`) instead of the 44 t artic. Exposed via
     `trucks_geo`; labels and icons in `lib/vehicle-types.ts`.
+  - `0025_geotab_tachograph.sql` — `drivers.geotab_user_id` (the tachograph
+    poll's join key), `driving_seconds_fortnight` (Art. 6(3) 90 h) and
+    `daily_driving_limit_seconds` (today's 9 h / 10 h ceiling), plus
+    `tacho_poll_runs` — same posture as `gps_poll_runs`, counts only.
   - `0021_route_leg_cache.sql` — `route_leg_cache`: the *other* half of the
     same mistake. The auto-planner's matrix legs were held only in a
     module-level object in one browser tab, so a refresh re-bought the lot and
@@ -192,7 +196,7 @@ endpoint) and truck updates go through a **field allow-list**, so a crafted
 call cannot touch `current_location` or `location_updated_at` — the ownership
 split 0002 exists to protect.
 
-**Not done:** no tachograph feed, no customs provider, no basemap. Creating
+**Not done:** no customs provider, no basemap. Creating
 trucks, drivers and loads from the UI is not built — the Fleet page edits
 existing rows but "Add truck" does nothing yet, so trucks arrive through
 **Sync from Geotab** (or Supabase).
@@ -313,9 +317,47 @@ now". A silent device proves nothing and does not extend a visit. Because
 positions are sampled once a minute, a stop shorter than about two minutes can
 be missed entirely.
 
-**Geotab does not solve driver hours here.** Position is not duty. The Reg.
-561/2006 counters on `drivers` still need a tachograph source; do not derive
-them from this feed.
+**Driver hours come from Geotab's tachograph data — not from positions.**
+The GO devices are wired to the digital tachographs, and
+`Get TachographDrivingTimeStatus` returns each driver's Reg. 561/2006 counters
+as the tachograph recorded them. Position is still not duty: never derive the
+counters from `DeviceStatusInfo`. See "Tachograph feed" below.
+
+## Tachograph feed — Geotab (migration 0025)
+
+`pollGeotabTachograph()` (`lib/telematics/tacho-poll.ts`) runs in the same
+cron minute as the position poll, on the same session, and writes the duty
+snapshot on `drivers`. It is logged to **`tacho_poll_runs`**, not
+`gps_poll_runs`, and **never changes the cron's status code** — a lapsed
+tachograph licence must not turn the GPS feed red.
+
+- **The search is mandatory.** `Get TachographDrivingTimeStatus` with no
+  search returns a bare `GenericException`; the client sends
+  `userSearch: {isDriver: true}`. A `GenericException` from this call is
+  reported as "no Tachograph solution / clearance", which is what it has
+  meant in practice.
+- **Matching is by `drivers.geotab_user_id` only.** "Sync from Geotab" on the
+  Drivers tab (`lib/telematics/driver-sync.ts`) links Geotab drivers to rows,
+  previewed first: exact user id, then **tachograph card** (`sameCard()` —
+  folded, tolerating a 1–3 letter nation prefix, nothing looser), then
+  **name** (flagged in the preview). Same rules as the vehicle sync: adopt
+  before create, never delete. Geotab owns the user id and the card number;
+  the name is taken on create only.
+- **Mapping lives in `lib/telematics/tacho.ts`** (pure). `continuousDrivingTime`
+  → `driving_seconds_since_break`, `dailyDrivingTime` → `_today`,
+  `cumulatedWeeklyDrivingTime` → `_this_week`, `cumulatedBiweeklyDrivingTime`
+  → `driving_seconds_fortnight`, `dailyDrivingTimeLimit` (9 h / 10 h only) →
+  `daily_driving_limit_seconds`, which `dailyLimitFor()` prefers over the
+  extension count. Missing counters **reject** the row; they are never written
+  as 0 (zero reads as "fully rested").
+- **`activityStatus` values are unverified.** On 2026-11-12 both drivers were
+  off shift and it read `Unknown`. `dutyStatusFrom()` matches word stems and
+  falls back to `off_duty`; check it once a driver is on the road.
+  `dailyDrivingLongDayCount` → `extended_days_this_week` is likewise
+  documented-name-only.
+- `duty_synced_at` is when **we** read it; Geotab's status has no timestamp.
+- `TachographDataFile` (the raw `.DDD` downloads) was empty — the legal
+  archive is not in Geotab, and nothing here pretends to be it.
 
 ## Messaging: who may be sent what
 
@@ -592,8 +634,9 @@ counters are a planning aid — the tachograph is the legal record.** Never
 present them as evidence of compliance.
 
 **Tachograph — Reg. (EU) 165/2014.** Drivers carry a card number; duty counters
-are a snapshot written by the tachograph sync, kept deliberately separate from
-the GPS feed. Position is not duty, and only the tachograph is evidence.
+are a snapshot written by the tachograph poll from Geotab's tachograph data
+(see "Tachograph feed"), never inferred from GPS positions. Position is not
+duty, and only the tachograph download is evidence.
 
 **Customs.** `XI` (Northern Ireland) is a distinct territory from `GB`, not a
 synonym — that is the real EORI/VAT prefix, and the Windsor Framework green/red

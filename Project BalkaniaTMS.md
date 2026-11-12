@@ -19,7 +19,7 @@
 | **Basemap** | **HERE Maps API for JavaScript** (`NEXT_PUBLIC_HERE_MAPS_API_KEY`) | Road basemap under the Live Fleet Map and the auto-plan review. A **separate, domain-restricted** key from `HERE_API_KEY`: it authenticates in the browser and cannot be proxied, so it must not be one that also authorises billable geocoding and routing. Unset → both fall back to the schematic SVG projection, still drawn to true scale. |
 | **Communications** | **WhatsApp** (Meta Cloud API) | The only messaging channel, called directly — no gateway. `POST graph.facebook.com/<ver>/<phone-number-id>/messages`, Bearer token. A business opens a conversation only with an approved template; free text works only inside 24 h of the recipient writing in. |
 | **Telematics / GPS** | **Geotab (MyGeotab)** | JSON-RPC at `https://<server>/apiv1`, signed in as a MyGeotab user (database + username + password → a 14-day session, stored and reused). No push feed: Vercel Cron polls `/api/cron/gps` every minute, and one `Get DeviceStatusInfo` call returns the whole fleet. Replaced Verizon Connect Reveal in November 2026. |
-| **Tachograph** | **Smart tachograph API** | Reg. (EU) 165/2014. Driver cards and duty time, feeding the Reg. 561/2006 counters on `drivers`. Deliberately separate from the GPS feed — position is not duty. |
+| **Tachograph** | **Geotab tachograph data** (same MyGeotab session) | Reg. (EU) 165/2014. The GO devices are wired to the digital tachographs; `Get TachographDrivingTimeStatus` returns each driver's Reg. 561/2006 counters as the tachograph recorded them, read by the GPS cron every minute into `drivers`. Tachograph data, not inferred from position — position is still not duty. Drivers are linked by "Sync from Geotab" on the Drivers tab (`drivers.geotab_user_id`, adopted by card number). |
 | **Customs** | **Declaration provider** *(not chosen)* | Export/import declarations for GB movements and Windsor Framework lanes for Northern Ireland. |
 
 ---
@@ -227,6 +227,28 @@ CREATE TABLE gps_poll_runs (
   duration_ms INTEGER
 );
 
+-- 7c. Geotab tachograph (migration 0025).
+-- Driver duty from Geotab's TachographDrivingTimeStatus, read by the GPS cron.
+ALTER TABLE drivers
+  ADD COLUMN geotab_user_id TEXT UNIQUE,            -- the poll's join key
+  ADD COLUMN driving_seconds_fortnight INTEGER,     -- Art. 6(3) 90 h; NULL = no reading
+  ADD COLUMN daily_driving_limit_seconds INTEGER;   -- 9 h / 10 h as the tachograph sees today
+
+-- One row per tachograph poll, same posture as gps_poll_runs: counts only,
+-- not personal data, pruned to 14 days.
+CREATE TABLE tacho_poll_runs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  trigger TEXT NOT NULL CHECK (trigger IN ('cron', 'manual')),
+  ok BOOLEAN NOT NULL,
+  error TEXT,
+  statuses INTEGER NOT NULL DEFAULT 0,
+  updated INTEGER NOT NULL DEFAULT 0,
+  unmatched INTEGER NOT NULL DEFAULT 0,
+  rejected INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER
+);
+
 -- Cache of traffic-aware HERE truck-routed legs (truck -> its next undelivered
 -- stop), shared across serverless instances. A pure cache: a miss costs a
 -- routing call, never a wrong answer, and it may be truncated at any time.
@@ -327,11 +349,13 @@ mainland Europe, and is expanding further. Country is therefore never assumed:
 
 The limits are per driver, tracked against a personal tachograph card, and they
 decide whether a dispatch plan is legal. `drivers` carries a duty snapshot the
-tachograph sync overwrites: driving since last break, driving today, extended
-10-hour days used this week, driving this week.
+tachograph poll overwrites every minute from Geotab: driving since last break,
+driving today, extended 10-hour days used this week, driving this week and over
+two weeks, and today's ceiling as the tachograph sees it.
 
 `web/src/lib/driver-hours.ts` is the single implementation of the rules — 4h30
-before a 45 min break, 9h a day (10h twice weekly), 56h a week. The UK and NI
+before a 45 min break, 9h a day (10h twice weekly), 56h a week, 90h over two
+weeks. Where the feed reports today's ceiling, that is used rather than derived. The UK and NI
 retained the same figures after Brexit, so one implementation covers every
 country the fleet runs in.
 
@@ -388,6 +412,6 @@ WHERE l.status = 'active'
 2. **Admin Panel UI:** Built — Active Loads, Orders Queue, Live Fleet Map, Analytics and Integration Settings all render against demo fixtures. Still to design: the Login screen, and a real basemap for the fleet map.
 3. **Claude Coding Workflows:** Use Claude to build Next.js API routes, Supabase client integrations, and WhatsApp webhooks.
 4. **GPS Integration & Testing:** Connect vehicle GPS API feed to verify spatial distance triggers and messaging routines.
-5. **Tachograph Integration:** Connect a smart tachograph feed so the Reg. 561/2006 counters on `drivers` are real rather than fixtures. **The GPS feed is not a substitute** — position is not duty, so this needs a tachograph source of its own.
+5. **Tachograph Integration:** Built on Geotab's tachograph data (migration 0025) — the Reg. 561/2006 counters on `drivers` are read from `TachographDrivingTimeStatus` every minute. Still open: the raw `.DDD` downloads (`TachographDataFile`) are not stored in Geotab today, so the legal archive lives wherever the operator downloads to.
 6. **Sign-in:** Build the login screen and swap `getCurrentUser()` in `web/src/lib/auth/session.ts` for the real Supabase session. Everything downstream is already role-aware.
 7. **Customs:** Choose a declaration provider before the first GB or at-risk NI load moves; obtain the EORI number and UKIMS authorisation.

@@ -527,6 +527,98 @@ export async function reverseGeocode(
   }
 }
 
+/* --- drivers and tachograph ------------------------------------------------- */
+
+export interface GeotabDriver {
+  /** MyGeotab user id. Stored as `drivers.geotab_user_id`. */
+  id: string;
+  /** "First Last", falling back to the login name. */
+  fullName: string;
+  /** Serial of the driver's `Tachograph` key — the card number. */
+  tachographCard: string | null;
+}
+
+export interface DriverFetchResult {
+  drivers: GeotabDriver[];
+  /** Archived in MyGeotab (`activeTo` in the past). Left out. */
+  inactive: number;
+}
+
+/**
+ * Users flagged as drivers. Only the fields we map are kept — a MyGeotab user
+ * record also carries phone numbers, addresses and preferences we have no use
+ * for, and nothing here returns the raw record.
+ */
+export async function fetchDrivers(
+  config: GeotabConfig,
+  store: GeotabSessionStore,
+  options: CallOptions = {},
+): Promise<DriverFetchResult> {
+  const rows = await call<unknown[]>(
+    config,
+    store,
+    "Get",
+    { typeName: "User", search: { isDriver: true } },
+    options,
+  );
+
+  const now = Date.now();
+  const drivers: GeotabDriver[] = [];
+  let inactive = 0;
+
+  for (const raw of Array.isArray(rows) ? rows : []) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const row = raw as Record<string, unknown>;
+    const id = text(row.id);
+    if (!id) continue;
+
+    const activeTo = text(row.activeTo);
+    if (activeTo && new Date(activeTo).getTime() < now) {
+      inactive += 1;
+      continue;
+    }
+
+    const keys = Array.isArray(row.keys) ? row.keys : [];
+    const card = keys
+      .map((k) => k as Record<string, unknown> | null)
+      .find((k) => k?.driverKeyType === "Tachograph");
+
+    const fullName =
+      [text(row.firstName), text(row.lastName)].filter(Boolean).join(" ") ||
+      text(row.name) ||
+      id;
+
+    drivers.push({ id, fullName, tachographCard: text(card?.serialNumber) });
+  }
+
+  return { drivers, inactive };
+}
+
+/**
+ * Every driver's Reg. 561/2006 driving-time status in one call.
+ *
+ * The search is not optional: called without one, Geotab answers with a bare
+ * `GenericException` ("An undefined exception has occurred"). Limited to 60
+ * calls a minute; the cron makes one.
+ */
+export async function fetchDrivingTimeStatus(
+  config: GeotabConfig,
+  store: GeotabSessionStore,
+  options: CallOptions = {},
+): Promise<unknown[]> {
+  const rows = await call<unknown[]>(
+    config,
+    store,
+    "Get",
+    {
+      typeName: "TachographDrivingTimeStatus",
+      search: { userSearch: { isDriver: true } },
+    },
+    options,
+  );
+  return Array.isArray(rows) ? rows : [];
+}
+
 /* --- connection test -------------------------------------------------------- */
 
 export interface GeotabConnectionCheck {

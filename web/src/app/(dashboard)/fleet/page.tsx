@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { Button, Page, PageHeader } from "@/components/ui";
 import {
   getDrivers,
+  getLatestTachoRun,
   getLoads,
   getTrucks,
   loadForDriver,
@@ -16,10 +17,11 @@ import type { DriverAssignment } from "./drivers-panel";
 export const metadata: Metadata = { title: "Fleet" };
 
 export default async function FleetPage() {
-  const [trucks, drivers, loads] = await Promise.all([
+  const [trucks, drivers, loads, tachoRun] = await Promise.all([
     getTrucks(),
     getDrivers(),
     getLoads(),
+    getLatestTachoRun(),
   ]);
 
   // "Is this truck busy" is a join against `loads`, not a column on `trucks` —
@@ -62,6 +64,7 @@ export default async function FleetPage() {
         truckAssignments={truckAssignments}
         drivers={drivers}
         driverAssignments={driverAssignments}
+        tachoRun={tachoRun}
       />
     </Page>
   );

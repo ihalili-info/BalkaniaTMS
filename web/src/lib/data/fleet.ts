@@ -89,6 +89,36 @@ export const getDrivers = cache(async (): Promise<Driver[]> => {
   return (data ?? []) as Driver[];
 });
 
+/** Latest tachograph poll (migration 0025). */
+export interface TachoPollRun {
+  ran_at: string;
+  trigger: "cron" | "manual";
+  ok: boolean;
+  error: string | null;
+  statuses: number;
+  updated: number;
+  unmatched: number;
+}
+
+/**
+ * The most recent tachograph poll, or null. Never throws: this is a status
+ * line, and the Fleet page must render before migration 0025 is applied.
+ */
+export async function getLatestTachoRun(): Promise<TachoPollRun | null> {
+  try {
+    const supabase = await createClient();
+    const { data } = await supabase
+      .from("tacho_poll_runs")
+      .select("ran_at, trigger, ok, error, statuses, updated, unmatched")
+      .order("ran_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return (data as TachoPollRun | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /* --- orders ----------------------------------------------------------------- */
 
 /** Shape of a row from the `orders_geo` view. */
