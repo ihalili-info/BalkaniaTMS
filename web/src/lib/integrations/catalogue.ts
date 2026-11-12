@@ -85,7 +85,7 @@ export const CONNECTORS: Connector[] = [
     ],
     secrets: ["GEOTAB_PASSWORD", "CRON_SECRET"],
     endpoint: "GET /api/cron/gps → POST https://<server>/apiv1 (JSON-RPC)",
-    note: "MyGeotab has no API key — it signs in as a MyGeotab user (database + username + password) and gets a session that lasts 14 days, which is stored and reused. Geotab has no push feed, so a Vercel Cron job calls /api/cron/gps every minute; CRON_SECRET is what stops anyone else calling it, and a once-a-minute schedule needs a Vercel Pro plan. GEOTAB_SERVER is optional (defaults to my.geotab.com — the login reply names the real server). Use a dedicated service account with View Only clearance on the whole company group rather than a person's login: a password change signs the integration out. After a rejected login nothing retries for 15 minutes, so a wrong password cannot lock the account — press Test connections once it is corrected.",
+    note: "MyGeotab has no API key — it signs in as a MyGeotab user (database + username + password) and gets a session that lasts 14 days, which is stored and reused. Geotab has no push feed, so a Vercel Cron job calls /api/cron/gps every minute; CRON_SECRET is what stops anyone else calling it, and a once-a-minute schedule needs a Vercel Pro plan. GEOTAB_SERVER is optional (defaults to my.geotab.com — the login reply names the real server). Use a dedicated service account with View Only clearance on the whole company group rather than a person's login: a password change signs the integration out. After a rejected login nothing retries for 15 minutes, so a wrong password cannot lock the account — press Test connections once it is corrected. The same cron also reads each driver's tachograph driving time (Reg. 561/2006) from Geotab — drivers are linked with Sync from Geotab on Fleet → Drivers, and the service account needs clearance for the Tachograph solution.",
     fields: [],
   },
   {
@@ -231,27 +231,6 @@ export const CONNECTORS: Connector[] = [
     ],
   },
   {
-    id: "tachograph",
-    name: "Tachograph",
-    purpose:
-      "Driver duty and driving time, read off the smart tachograph and driver cards.",
-    icon: "gavel",
-    status: "not_built",
-    envVars: ["TACHOGRAPH_API_KEY", "TACHOGRAPH_WEBHOOK_SECRET"],
-    secrets: ["TACHOGRAPH_API_KEY", "TACHOGRAPH_WEBHOOK_SECRET"],
-    endpoint: "POST /api/webhooks/tachograph",
-    note: "Not wired to the GPS feed on purpose — position is not duty, and only the tachograph record is evidence of driving time. A separate source is required.",
-    fields: [
-      {
-        key: "provider",
-        label: "Provider",
-        kind: "text",
-        placeholder: "Not chosen",
-        help: "Whoever supplies the Reg. 561/2006 counters on `drivers`.",
-      },
-    ],
-  },
-  {
     id: "customs",
     name: "Customs declarations",
     purpose:
@@ -298,7 +277,6 @@ export const DEFAULT_CONFIG: Record<string, Record<string, string | number | boo
   shortio: {},
   geocoding: { provider: "none" },
   routing: { provider: "none" },
-  tachograph: { provider: "" },
   customs: { eori_number: "", ukims_authorisation: "" },
   supabase: {},
 };

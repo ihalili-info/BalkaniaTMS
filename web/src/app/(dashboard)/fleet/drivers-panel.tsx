@@ -180,7 +180,7 @@ function DriverCard({
             <Icon name="gavel" className="mt-px text-[15px] text-ink-subtle" />
             <span>
               No tachograph data. Driving time is unknown for this driver —
-              not zero. Connect a tachograph feed before relying on hours.
+              not zero. Link them with Sync from Geotab before relying on hours.
             </span>
           </p>
         )}
@@ -293,7 +293,7 @@ export function DriversPanel({
           value={withDuty.length === 0 ? "—" : atRisk}
           hint={
             withDuty.length === 0
-              ? "No tachograph feed connected"
+              ? "No driver has tachograph data yet"
               : "Break or daily limit close"
           }
           icon="gavel"

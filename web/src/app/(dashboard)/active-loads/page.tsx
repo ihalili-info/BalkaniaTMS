@@ -357,7 +357,7 @@ function LoadCard({
             </span>
             <span className="ml-auto flex items-center gap-1.5 text-caption text-ink-subtle">
               <Icon name="gavel" className="text-[15px]" />
-              Driving time unknown — no tachograph feed
+              Driving time unknown — driver not linked to Geotab
             </span>
           </div>
         )
@@ -490,7 +490,7 @@ export default async function ActiveLoadsPage() {
           value={loadsWithDuty.length === 0 ? "—" : hoursAtRisk}
           hint={
             loadsWithDuty.length === 0
-              ? "No tachograph feed connected"
+              ? "No driver has tachograph data yet"
               : hoursAtRisk === 0
                 ? "All drivers clear under Reg. 561/2006"
                 : "Break or daily limit close"
