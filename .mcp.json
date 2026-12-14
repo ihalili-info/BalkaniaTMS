@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "Supabase_Balkania": {
+      "type": "http",
+      "url": "https://mcp.supabase.com/mcp"
+    },
+    "Vercel_Balkania": {
+      "type": "http",
+      "url": "https://mcp.vercel.com"
+    }
+  }
+}
