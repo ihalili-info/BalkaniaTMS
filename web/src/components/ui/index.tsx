@@ -51,7 +51,9 @@ export function Icon({
 /* --- page scaffolding ------------------------------------------------------ */
 
 export function Page({ children }: { children: ReactNode }) {
-  return <div className="mx-auto max-w-[1600px] px-6 py-6">{children}</div>;
+  return (
+    <div className="mx-auto max-w-[1600px] px-3 py-4 sm:px-6 sm:py-6">{children}</div>
+  );
 }
 
 export function PageHeader({
@@ -78,7 +80,11 @@ export function PageHeader({
           <p className="mt-1 max-w-2xl text-body text-ink-muted">{description}</p>
         ) : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {/* Wraps rather than shrink-0: on a phone four action buttons are wider
+          than the screen, and a non-shrinking row pushes the page sideways. */}
+      {actions ? (
+        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
     </header>
   );
 }
@@ -114,12 +120,12 @@ export function CardHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 border-b border-hairline px-5 py-3.5">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-hairline px-4 py-3.5 sm:px-5">
       <div className="min-w-0">
         <h2 className="text-heading text-ink">{title}</h2>
         {hint ? <p className="mt-0.5 text-caption text-ink-subtle">{hint}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
 }
@@ -131,7 +137,7 @@ export function CardBody({
   className?: string;
   children: ReactNode;
 }) {
-  return <div className={cx("p-5", className)}>{children}</div>;
+  return <div className={cx("p-4 sm:p-5", className)}>{children}</div>;
 }
 
 /* --- button ---------------------------------------------------------------- */

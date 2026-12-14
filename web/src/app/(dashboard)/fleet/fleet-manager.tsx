@@ -163,7 +163,7 @@ function TruckCard({
       </div>
 
       <div className="flex flex-1 flex-col gap-3 px-4 py-3.5">
-        <dl className="grid grid-cols-4 gap-2">
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[
             { term: "Payload", value: truck.capacity_kg, unit: "kg" },
             // The regulated figure, and the one Directive 96/53/EC caps.

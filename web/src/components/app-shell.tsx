@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { signOut } from "@/lib/auth/actions";
 import { Icon, cx } from "@/components/ui";
@@ -66,14 +66,25 @@ function BrandMark({ tone = "dark" }: { tone?: "dark" | "light" }) {
   );
 }
 
+/**
+ * The rail is permanent from `lg` up. Below that it is an off-canvas drawer:
+ * a phone cannot spare 15rem of a ~23rem screen for navigation. Same markup in
+ * both modes — only position and visibility change — so the module list, the
+ * role filtering and the `prefetch={false}` rule below cannot drift apart
+ * between a "desktop nav" and a "mobile nav".
+ */
 function Sidebar({
   pathname,
   user,
   stats,
+  open,
+  onClose,
 }: {
   pathname: string;
   user: AppUser;
   stats: ShellStats;
+  open: boolean;
+  onClose: () => void;
 }) {
   const counts: Record<string, { value: number; tone?: "warn" } | undefined> = {
     "active-loads": { value: stats.activeLoads },
@@ -82,10 +93,16 @@ function Sidebar({
   };
 
   return (
-    <aside className="fixed inset-y-0 left-0 z-50 flex w-rail flex-col bg-rail">
+    <aside
+      id="app-nav"
+      className={cx(
+        "fixed inset-y-0 left-0 z-50 flex w-rail max-w-[85vw] flex-col bg-rail transition-transform duration-200 lg:translate-x-0",
+        open ? "translate-x-0 shadow-pop" : "-translate-x-full",
+      )}
+    >
       <div className="flex h-topbar items-center gap-2.5 border-b border-rail-line px-4">
         <BrandMark tone="dark" />
-        <span className="flex min-w-0 flex-col leading-none">
+        <span className="flex min-w-0 flex-1 flex-col leading-none">
           <span className="truncate text-heading tracking-tight text-rail-ink-strong">
             Balkania
           </span>
@@ -93,6 +110,14 @@ function Sidebar({
             TMS
           </span>
         </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close navigation"
+          className="-mr-1 rounded-sm p-1.5 text-rail-ink transition-colors hover:bg-rail-hover hover:text-rail-ink-strong lg:hidden"
+        >
+          <Icon name="close" className="text-[20px]" />
+        </button>
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4">
@@ -229,10 +254,32 @@ function Sidebar({
   );
 }
 
-function Topbar({ stats }: { stats: ShellStats }) {
+function Topbar({
+  stats,
+  navOpen,
+  onOpenNav,
+}: {
+  stats: ShellStats;
+  navOpen: boolean;
+  onOpenNav: () => void;
+}) {
   return (
-    <header className="fixed inset-x-0 left-rail top-0 z-40 flex h-topbar items-center gap-4 border-b border-hairline bg-surface/85 px-6 backdrop-blur-md">
-      <label className="flex h-9 w-full max-w-md items-center gap-2 rounded-sm border border-hairline bg-surface-muted px-3 focus-within:border-brand-border focus-within:bg-surface">
+    <header className="fixed inset-x-0 top-0 z-40 flex h-topbar items-center gap-3 border-b border-hairline bg-surface/85 px-3 backdrop-blur-md sm:gap-4 sm:px-6 lg:left-rail">
+      <button
+        type="button"
+        onClick={onOpenNav}
+        aria-label="Open navigation"
+        aria-controls="app-nav"
+        aria-expanded={navOpen}
+        className="rounded-sm p-2 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink lg:hidden"
+      >
+        <Icon name="menu" className="text-[22px]" />
+      </button>
+      <span className="flex items-center gap-2 sm:hidden">
+        <BrandMark tone="light" />
+      </span>
+
+      <label className="hidden h-9 w-full max-w-md items-center gap-2 rounded-sm border border-hairline bg-surface-muted px-3 focus-within:border-brand-border focus-within:bg-surface sm:flex">
         <Icon name="search" className="text-[18px] text-ink-subtle" />
         <input
           type="search"
@@ -279,12 +326,50 @@ export function AppShell({
   children: ReactNode;
 }) {
   const pathname = usePathname() ?? "";
+  const [navOpen, setNavOpen] = useState(false);
+
+  // A tap on a nav link changes the route; the drawer should not still be
+  // covering the page that just loaded. Adjusting state during render on a
+  // changed value is React's recommended form of this (no effect, no flash).
+  const [navPath, setNavPath] = useState(pathname);
+  if (navPath !== pathname) {
+    setNavPath(pathname);
+    setNavOpen(false);
+  }
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNavOpen(false);
+    };
+    // Stop the page scrolling underneath the open drawer on touch screens.
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [navOpen]);
 
   return (
     <div className="min-h-screen bg-canvas">
-      <Sidebar pathname={pathname} user={user} stats={stats} />
-      <Topbar stats={stats} />
-      <main className="pl-rail pt-topbar">{children}</main>
+      <Sidebar
+        pathname={pathname}
+        user={user}
+        stats={stats}
+        open={navOpen}
+        onClose={() => setNavOpen(false)}
+      />
+      {navOpen ? (
+        <div
+          className="fixed inset-0 z-45 bg-ink/40 lg:hidden"
+          onClick={() => setNavOpen(false)}
+          aria-hidden="true"
+        />
+      ) : null}
+      <Topbar stats={stats} navOpen={navOpen} onOpenNav={() => setNavOpen(true)} />
+      <main className="pt-topbar lg:pl-rail">{children}</main>
     </div>
   );
 }

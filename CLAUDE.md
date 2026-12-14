@@ -111,6 +111,11 @@ keep it and `supabase/migrations/` in sync.
     `tacho_poll_runs` — same posture as `gps_poll_runs`, counts only.
   - `0026_archive_fleet.sql` — `trucks.archived_at` / `drivers.archived_at`
     (also appended to `trucks_geo`). See "Archiving trucks and drivers".
+  - `0027_advisor_perf.sql` — Performance Advisor only, no behaviour change:
+    indexes on the hot unindexed FKs (`load_items.load_id` / `order_id`,
+    `loads.truck_id`, `stop_visits.truck_id`, `routed_eta_cache.load_item_id`)
+    and `auth.uid()` wrapped in `(SELECT …)` in the profiles / driver_messages
+    policies (same predicates, `role` still pinned).
   - `0021_route_leg_cache.sql` — `route_leg_cache`: the *other* half of the
     same mistake. The auto-planner's matrix legs were held only in a
     module-level object in one browser tab, so a refresh re-bought the lot and

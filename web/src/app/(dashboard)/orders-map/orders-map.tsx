@@ -446,7 +446,7 @@ function HereOrders({ apiKey, orders }: { apiKey: string; orders: Order[] }) {
 
   if (state === "error") {
     return (
-      <div className="flex h-[36rem] flex-col items-center justify-center gap-2 px-6 text-center xl:h-[44rem]">
+      <div className="flex h-[26rem] flex-col items-center justify-center gap-2 px-6 text-center sm:h-[36rem] xl:h-[44rem]">
         <Icon name="map" className="text-[28px] text-ink-subtle" />
         <p className="text-body-sm font-medium text-ink">HERE Maps did not load</p>
         <p className="max-w-md text-caption text-ink-subtle">
@@ -459,7 +459,7 @@ function HereOrders({ apiKey, orders }: { apiKey: string; orders: Order[] }) {
 
   return (
     <div className="relative">
-      <div ref={holder} className="h-[36rem] w-full xl:h-[44rem]" />
+      <div ref={holder} className="h-[26rem] w-full sm:h-[36rem] xl:h-[44rem]" />
       {state === "loading" ? (
         <div className="absolute inset-0 flex items-center justify-center bg-surface-muted">
           <span className="flex items-center gap-2 text-body-sm text-ink-subtle">
@@ -517,7 +517,7 @@ function SchematicOrders({ orders }: { orders: Order[] }) {
       <svg
         viewBox={view.viewBox}
         preserveAspectRatio="xMidYMid meet"
-        className="block h-[36rem] w-full xl:h-[44rem]"
+        className="block h-[26rem] w-full sm:h-[36rem] xl:h-[44rem]"
         role="img"
         aria-label="Schematic map of order delivery locations"
       >
