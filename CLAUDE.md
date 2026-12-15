@@ -116,6 +116,9 @@ keep it and `supabase/migrations/` in sync.
     `loads.truck_id`, `stop_visits.truck_id`, `routed_eta_cache.load_item_id`)
     and `auth.uid()` wrapped in `(SELECT …)` in the profiles / driver_messages
     policies (same predicates, `role` still pinned).
+  - `0028_lock_spatial_ref_sys.sql` — trigger refusing `anon` /
+    `authenticated` writes to PostGIS's `spatial_ref_sys`. See "Security
+    Advisor stance".
   - `0021_route_leg_cache.sql` — `route_leg_cache`: the *other* half of the
     same mistake. The auto-planner's matrix legs were held only in a
     module-level object in one browser tab, so a refresh re-bought the lot and
@@ -601,7 +604,11 @@ only) and `profiles` (own row, `role` pinned). Don't "fix" the always-true
 policies without an actual isolation requirement to implement. The
 PostGIS-in-`public` family of lints (`extension_in_public`, `spatial_ref_sys`
 RLS, `st_estimatedextent`) are dismissed — moving PostGIS out of `public` is
-the only real fix and isn't worth it on a live DB. Migration 0017 handled the
+the only real fix and isn't worth it on a live DB. **But `spatial_ref_sys` was
+never read-only**, as 0017's footer claims: Supabase grants `anon` full write
+on it, and `postgres` is not its owner, so it can neither enable RLS nor
+revoke. 0028 blocks those writes with a trigger; the advisory stays red until
+Supabase support changes the table. Migration 0017 handled the
 genuine ones (`search_path`, anon-reachable DEFINER functions). Enable leaked-
 password protection in the Auth dashboard.
 
