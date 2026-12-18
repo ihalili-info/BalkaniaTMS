@@ -87,6 +87,9 @@ ALTER TABLE route_customers ENABLE ROW LEVEL SECURITY;
 -- Operational reference data with no per-user ownership — the same posture as
 -- trucks, drivers and orders: both staff roles read and write it. Trips the
 -- `rls_policy_always_true` lint by design; see "Security Advisor stance".
+-- Dropped first so the file can be re-run (CREATE POLICY has no IF NOT EXISTS).
+DROP POLICY IF EXISTS delivery_routes_authenticated ON delivery_routes;
+DROP POLICY IF EXISTS route_customers_authenticated ON route_customers;
 CREATE POLICY delivery_routes_authenticated ON delivery_routes
   FOR ALL TO authenticated USING (TRUE) WITH CHECK (TRUE);
 CREATE POLICY route_customers_authenticated ON route_customers
