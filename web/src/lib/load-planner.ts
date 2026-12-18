@@ -25,7 +25,18 @@
 
 import { haversineMeters } from "./format";
 import { customsRegime, type CountryCode, type CustomsRegime } from "./regions";
+import type { RouteVehicle } from "./preferred-routes";
 import type { LatLng, Order, RouteLeg, Truck } from "./types";
+
+/**
+ * The preferred run an order's customer is on (the route book, migration
+ * 0029). Resolved by the caller — the planner only groups by it.
+ */
+export interface PlannedRoute {
+  id: string;
+  name: string;
+  vehicle: RouteVehicle | null;
+}
 
 /**
  * Road geometry, injected by the caller.
@@ -87,6 +98,12 @@ export interface ProposedLoad {
   routeSeconds: number | null;
   /** Furthest any drop sits from the cluster centre, in metres. */
   spreadMeters: number;
+  /**
+   * The preferred run this load was grouped by, or null when it was grouped
+   * by distance. A run longer than `maxStops` comes out as several loads with
+   * the same route, in sequence order.
+   */
+  route: PlannedRoute | null;
 }
 
 export type SkipReason =
@@ -286,6 +303,7 @@ export function planLoads({
   onLoadOrderIds,
   options = DEFAULT_PLANNER_OPTIONS,
   geometry = {},
+  routeOf,
 }: {
   orders: Order[];
   /** Candidate trucks; only `available` ones are used. */
@@ -297,6 +315,13 @@ export function planLoads({
   options?: PlannerOptions;
   /** Road distance/time lookup. Omit for straight-line planning. */
   geometry?: PlannerGeometry;
+  /**
+   * Group by preferred run. An order this returns a route for is grouped with
+   * the rest of that run (still split by customs regime and capped at
+   * `maxStops`); an order it returns null for is grouped by distance as
+   * before. Omit to plan purely by distance.
+   */
+  routeOf?: (order: Order) => PlannedRoute | null;
 }): PlanResult {
   const metres = metresFrom(geometry);
   const skipped: SkippedOrder[] = [];
@@ -316,47 +341,80 @@ export function planLoads({
     }
   }
 
+  const proposals: ProposedLoad[] = [];
+
+  const propose = (stops: Located[], route: PlannedRoute | null) => {
+    const points = stops.map((s) => s.delivery_location);
+    const centre = centroid(points);
+    const countries = [...new Set(stops.map((s) => s.delivery_country))];
+
+    // The regime of the load is the strictest one in it. With
+    // `separateCustomsRegimes` on there is only ever one; with it off, this
+    // is what stops a single GB drop being reported as a domestic run.
+    const regime = countries
+      .map((c) => customsRegime(originCountry, c))
+      .sort()
+      .at(-1) as CustomsRegime;
+
+    const stats = routeStats(stops, depot, geometry);
+
+    proposals.push({
+      stops,
+      truck: null,
+      regime,
+      countries,
+      centre,
+      routeMeters: stats.meters,
+      routeSeconds: stats.seconds,
+      spreadMeters: Math.max(...points.map((p) => haversineMeters(centre, p))),
+      route,
+    });
+  };
+
+  const regimeKey = (order: Located) =>
+    options.separateCustomsRegimes
+      ? customsRegime(originCountry, order.delivery_country)
+      : "all";
+
+  // Preferred runs first: the office already decided these drops travel
+  // together, so geography does not get a vote on *which* group — only on the
+  // order within it. Still split by paperwork, for the reason below.
+  const byRun = new Map<string, { route: PlannedRoute; orders: Located[] }>();
+  const unrouted: Located[] = [];
+  for (const order of usable) {
+    const route = routeOf?.(order) ?? null;
+    if (!route) {
+      unrouted.push(order);
+      continue;
+    }
+    const key = `${route.id}|${regimeKey(order)}`;
+    const bucket = byRun.get(key);
+    if (bucket) bucket.orders.push(order);
+    else byRun.set(key, { route, orders: [order] });
+  }
+  for (const { route, orders: members } of byRun.values()) {
+    const ordered = sequence(members, depot, metres);
+    // A run with more drops than one load takes is cut into consecutive
+    // pieces of the sequence, so each piece is still a sensible run.
+    for (let i = 0; i < ordered.length; i += options.maxStops) {
+      propose(ordered.slice(i, i + options.maxStops), route);
+    }
+  }
+
   // Split by paperwork before geography, not after: a cluster that straddles a
   // customs boundary cannot simply be cut in half afterwards without leaving
   // both halves badly shaped.
   const groups = new Map<string, Located[]>();
-  for (const order of usable) {
-    const regime = customsRegime(originCountry, order.delivery_country);
-    const key = options.separateCustomsRegimes ? regime : "all";
+  for (const order of unrouted) {
+    const key = regimeKey(order);
     const bucket = groups.get(key);
     if (bucket) bucket.push(order);
     else groups.set(key, [order]);
   }
 
-  const proposals: ProposedLoad[] = [];
-
   for (const group of groups.values()) {
     for (const members of cluster(group, depot, options, metres)) {
-      const stops = sequence(members, depot, metres);
-      const points = stops.map((s) => s.delivery_location);
-      const centre = centroid(points);
-      const countries = [...new Set(stops.map((s) => s.delivery_country))];
-
-      // The regime of the load is the strictest one in it. With
-      // `separateCustomsRegimes` on there is only ever one; with it off, this
-      // is what stops a single GB drop being reported as a domestic run.
-      const regime = countries
-        .map((c) => customsRegime(originCountry, c))
-        .sort()
-        .at(-1) as CustomsRegime;
-
-      const route = routeStats(stops, depot, geometry);
-
-      proposals.push({
-        stops,
-        truck: null,
-        regime,
-        countries,
-        centre,
-        routeMeters: route.meters,
-        routeSeconds: route.seconds,
-        spreadMeters: Math.max(...points.map((p) => haversineMeters(centre, p))),
-      });
+      propose(sequence(members, depot, metres), null);
     }
   }
 

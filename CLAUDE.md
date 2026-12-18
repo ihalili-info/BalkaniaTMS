@@ -119,6 +119,11 @@ keep it and `supabase/migrations/` in sync.
   - `0028_lock_spatial_ref_sys.sql` — trigger refusing `anon` /
     `authenticated` writes to PostGIS's `spatial_ref_sys`. See "Security
     Advisor stance".
+  - `0029_preferred_routes.sql` — `delivery_routes` (named runs: name, area,
+    code, `vehicle_type` truck/van/either, days, notes) and `route_customers`
+    (customer → run, plus door, parking, delivery window, pallet, cage, value,
+    van/truck, frequency, notes). RLS authenticated `USING (true)`, same
+    posture as the other operational tables. See "Preferred routes".
   - `0021_route_leg_cache.sql` — `route_leg_cache`: the *other* half of the
     same mistake. The auto-planner's matrix legs were held only in a
     module-level object in one browser tab, so a refresh re-bought the lot and
@@ -667,6 +672,35 @@ personal data with a retention window.
 `gross_weight_kg` is the regulated figure. Ireland and the UK allow 4.65 m,
 most of the mainland 4.00 m — so a legal Irish trailer can be illegal in France.
 `vehicleBreaches()` catches that, and the Fleet cards surface it.
+
+## Preferred routes (route book)
+
+The office plans by **named runs** ("CORK AREA 1", "WATERFORD - WEDNESDAY"),
+kept in a spreadsheet (`2026 New Routes.xlsx`) mapping each customer to a run.
+Migration 0029 holds it; **Routes** (`/routes`, after Fleet in the nav) edits
+it; `lib/preferred-routes.ts` is the pure half (types, spreadsheet mapping,
+order matching); `lib/data/routes.ts` the server actions.
+
+- **Import route book** reads the first sheet of an .xlsx **in the browser**
+  (`lib/xlsx.ts` — a hand-rolled zip/XML reader, no dependency; the npm
+  spreadsheet library is unmaintained there) or a CSV. The run name is the
+  *unlabelled column right after "Points Group Name"*, falling back to the
+  group name. Vehicle is read from whole words (`\bVAN\b` — "Navan" is a town).
+  Re-import matches runs by name and customers by code (then name, only when
+  one side has no code), **fills what the sheet fills, never blanks a field,
+  never deletes**. An existing run keeps its own vehicle/days/notes.
+- **Matching an order to a customer** — orders carry no customer code: folded
+  name first (a repeated name is disambiguated by Eircode), then Eircode alone
+  **only when every customer at it is on the same run** (two shops in one
+  centre share an Eircode). A miss groups by distance; it is never forced onto
+  a run.
+- **Auto-plan "Group by: Preferred routes"** (default) groups matched orders by
+  run (still split by customs regime), sequences each run nearest-neighbour,
+  and cuts a run longer than `maxStops` into consecutive pieces. Unmatched
+  orders cluster by distance as before; the radius knob applies only to them.
+  Groups show the run name and its vehicle; stops show the delivery window.
+  The route's vehicle is **shown, not enforced** — truck assignment is still
+  longest-run-first. See the open van/truck questions before enforcing it.
 
 ## Auto-planning loads
 

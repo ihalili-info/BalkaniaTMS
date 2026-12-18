@@ -26,10 +26,17 @@ import {
   DEFAULT_PLANNER_OPTIONS,
   SKIP_MESSAGE,
   planLoads,
+  type PlannedRoute,
   type PlannerGeometry,
   type PlannerOptions,
   type ProposedLoad,
 } from "@/lib/load-planner";
+import { getRouteBook } from "@/lib/data/routes";
+import {
+  routeMatcher,
+  routeVehicleLabel,
+  type RouteBook,
+} from "@/lib/preferred-routes";
 import { HOME_COUNTRY, requiresCmr } from "@/lib/regions";
 import { PlanMap, groupColour, type PlanMapGroup } from "@/components/plan-map";
 import { PlanHereMap } from "@/components/plan-here-map";
@@ -108,6 +115,35 @@ export function AutoPlanDialog({
   const [geocoding, startGeocode] = useTransition();
   const [creating, startCreate] = useTransition();
 
+  // The route book (migration 0029), read once when the dialog opens. While it
+  // loads — or if the tables are not there yet — everything groups by distance.
+  const [routeBook, setRouteBook] = useState<RouteBook | null>(null);
+  const [grouping, setGrouping] = useState<"routes" | "distance">("routes");
+  useEffect(() => {
+    let live = true;
+    getRouteBook()
+      .then((book) => live && setRouteBook(book))
+      .catch(() => live && setRouteBook({ routes: [], customers: [] }));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const matcher = useMemo(() => (routeBook ? routeMatcher(routeBook) : null), [routeBook]);
+  const routeOf = useMemo(() => {
+    if (grouping !== "routes" || !matcher) return undefined;
+    return (order: Order): PlannedRoute | null => {
+      const m = matcher.match(order);
+      return m ? { id: m.route.id, name: m.route.name, vehicle: m.route.vehicle_type } : null;
+    };
+  }, [grouping, matcher]);
+  const changeGrouping = (next: "routes" | "distance") => {
+    // Group indexes mean something else under the other grouping.
+    setDropped(new Set());
+    setOverrides({});
+    setStopOrder({});
+    setGrouping(next);
+  };
+
   const onLoad = useMemo(
     () => new Set(Object.keys(loadRefByOrderId)),
     [loadRefByOrderId],
@@ -160,8 +196,9 @@ export function AutoPlanDialog({
         originCountry: HOME_COUNTRY,
         onLoadOrderIds: onLoad,
         options,
+        routeOf,
       }),
-    [plannableOrders, trucks, onLoad, options],
+    [plannableOrders, trucks, onLoad, options, routeOf],
   );
 
   useEffect(() => {
@@ -214,9 +251,14 @@ export function AutoPlanDialog({
         onLoadOrderIds: onLoad,
         options,
         geometry,
+        routeOf,
       }),
-    [plannableOrders, trucks, onLoad, options, geometry],
+    [plannableOrders, trucks, onLoad, options, geometry, routeOf],
   );
+
+  const onRoute = matcher
+    ? plannableOrders.filter((o) => matcher.match(o) !== null).length
+    : 0;
 
   const kept = plan.loads
     .map((load, index) => ({ load, index }))
@@ -403,11 +445,37 @@ export function AutoPlanDialog({
           ) : null}
 
           {/* --- step 2: the knobs ---------------------------------------- */}
-          <section className="mb-5 grid gap-3 sm:grid-cols-3">
+          <section className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <Field
+              label="Group by"
+              htmlFor="ap-grouping"
+              hint={
+                routeBook === null
+                  ? "Loading the route book…"
+                  : routeBook.customers.length === 0
+                    ? "No route book yet — add it on the Routes page"
+                    : `${onRoute} of ${plannableOrders.length} orders are on a preferred route`
+              }
+            >
+              <select
+                id="ap-grouping"
+                className={controlClass}
+                value={grouping}
+                onChange={(e) => changeGrouping(e.target.value as "routes" | "distance")}
+              >
+                <option value="routes">Preferred routes, then distance</option>
+                <option value="distance">Distance only</option>
+              </select>
+            </Field>
+
             <Field
               label="Group radius"
               htmlFor="ap-radius"
-              hint="How far a drop may sit from the middle of its group"
+              hint={
+                routeOf
+                  ? "For orders not on a preferred route"
+                  : "How far a drop may sit from the middle of its group"
+              }
             >
               <div className="flex items-center gap-2">
                 <input
@@ -586,8 +654,18 @@ export function AutoPlanDialog({
                         aria-hidden="true"
                       />
                       <span className="text-heading text-ink">
-                        Group {index + 1}
+                        {load.route ? load.route.name : `Group ${index + 1}`}
                       </span>
+                      {load.route ? (
+                        <Badge tone="brand" title="Grouped by the preferred route in the route book">
+                          Route
+                          {load.route.vehicle ? ` · ${routeVehicleLabel(load.route.vehicle)}` : ""}
+                        </Badge>
+                      ) : routeOf ? (
+                        <Badge tone="neutral" title="Not on a preferred route — grouped by distance">
+                          By distance
+                        </Badge>
+                      ) : null}
                       <span className="font-mono text-label uppercase text-ink-subtle">
                         {load.stops.length} stop
                         {load.stops.length === 1 ? "" : "s"} ·{" "}
@@ -646,6 +724,17 @@ export function AutoPlanDialog({
                               {stop.delivery_address}
                             </span>
                           </span>
+                          {(() => {
+                            const window = matcher?.match(stop)?.customer.delivery_window;
+                            return window ? (
+                              <span
+                                className="shrink-0 whitespace-nowrap rounded-sm bg-surface-muted px-1.5 py-0.5 font-mono text-label text-ink-muted"
+                                title="Delivery window from the route book"
+                              >
+                                {window}
+                              </span>
+                            ) : null;
+                          })()}
                           <span className="shrink-0 font-mono text-data-sm text-ink-subtle">
                             {stop.crm_order_id}
                           </span>

@@ -48,6 +48,7 @@
 * **Access Control:** Authentication via **Supabase Auth**; `profiles.role` decides which modules are reachable. `admin` gets everything including Integrations and its connector configuration; `dispatcher` gets everything else. Enforced in the database by RLS (migration 0004), not only in the UI — the sidebar filter is a convenience, the policies are the control. New accounts default to `dispatcher`, and nobody can edit their own role. Each user has an **Account** page (`/account`) to change their own name and password — the password change verifies the current one first — but role, email and depot are admin-managed.
 * **CSV Import:** Dispatchers can import orders from a spreadsheet on the Orders Queue. Rows are validated against the same required fields and per-country postcode rules the CRM webhook uses; rows with errors are skipped rather than guessed at, and imported orders without coordinates queue for geocoding exactly as a failed geocode does. Kept alongside the webhook for one-off spreadsheets.
 * **CRM Ingestion:** Webhook endpoint (`POST /api/webhooks/crm`) receives processed orders from the CRM connector (Bearer auth on `CRM_WEBHOOK_SECRET`) and geocodes the street address into a `GEOGRAPHY(Point, 4326)` coordinate — supplied lat/lng, then the geocode cache, then HERE when configured (budgeted per request). Orders that resolve to nothing are flagged for manual address correction rather than silently dropped. The contract and validation live in `web/src/lib/crm/payload.ts` and mirror the CSV importer field for field. Re-posting an existing `crm_order_id` updates the order **only while it is still pending**; once it is on a load, updates and `cancelled:true` are reported, not applied. Every call is logged to `crm_webhook_deliveries` (diagnostic only), surfaced on the CRM feed card in Integration Settings.
+* **Preferred Routes:** The Routes page (`/routes`, under Fleet in the nav) holds the office's route book — `delivery_routes` and `route_customers` (migration 0029) — editable in place and loaded from the route-book spreadsheet with **Import route book** (.xlsx read in the browser by `lib/xlsx.ts`, or CSV; re-import updates what the sheet fills and never deletes). Auto-plan's **Group by: Preferred routes** puts every order whose customer is on a run onto that run's load (split by customs regime, cut into `maxStops` pieces in sequence order) and groups the rest by distance as before. Matching is by customer name, then by Eircode only when every customer at that Eircode is on the same run — a miss falls back to distance, never onto a guessed run.
 * **Manual Load Assignment:** Interface allowing dispatchers to select target orders, assign them to trucks, and set sequence stop orders. Assigning a load transitions `orders.status` to `assigned`.
 * **Status Ownership:** `orders.status` is updated at three points — `assigned` on load assignment, `en_route` when the dispatch confirmation notification is sent, `delivered` when the corresponding `load_items.delivered_at` is set.
 * **Finishing a load:** `load_items.delivered_at` is stamped two ways, both running the same cascade (`settleStopDelivered`): automatically by the geofence check in the GPS poll (§2) when a truck dwells at a stop and leaves, or by a dispatcher marking the drop by hand (`markStopDelivered` / `undeliverStop`) for a GPS gap, a phoned-in delivery, or a truck that parks at its final drop. The last stop delivered moves `loads.status` to `completed`. Neither path sends a customer message — the geofence-driven alerts are still unbuilt.
@@ -299,6 +300,45 @@ CREATE TABLE route_leg_cache (
   -- A->B and B->A are separate rows: one-way systems are not symmetric, and
   -- nearest-neighbour sequencing reads both directions.
   PRIMARY KEY (from_key, to_key, profile)
+);
+
+-- Preferred routes (0029): the office's route book. Named runs, and the
+-- customers each one serves, with what the driver needs to know on arrival.
+-- Orders carry no customer code, so an order is matched to a customer in the
+-- app (name, then an unambiguous Eircode — lib/preferred-routes.ts); nothing
+-- here references `orders`. Dispatcher-owned, edited on the Routes page,
+-- loaded from the spreadsheet by "Import route book" (update-only, never
+-- deletes).
+CREATE TABLE delivery_routes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,             -- "CORK AREA 1"; unique on lower(btrim(name))
+  area TEXT,                      -- "Cork / VAN" (Points Group Name)
+  code TEXT,                      -- Points Group Code
+  vehicle_type TEXT CHECK (vehicle_type IN ('truck', 'van', 'either')),
+  delivery_days TEXT,             -- free text, a note — not enforced
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE route_customers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  route_id UUID REFERENCES delivery_routes (id) ON DELETE SET NULL, -- NULL = on no run
+  customer_code TEXT,             -- CRM code, text ("*11729", "CARLOTRO"); unique when set
+  customer_name TEXT NOT NULL,
+  address_line_1 TEXT,
+  address_line_2 TEXT,
+  postcode TEXT,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  door TEXT, parking TEXT, delivery_window TEXT, helper TEXT, pallet TEXT, cage TEXT,
+  typical_value_eur NUMERIC(12, 2),
+  weight_kg NUMERIC(10, 2),
+  vehicle_type TEXT CHECK (vehicle_type IN ('truck', 'van', 'either')),
+  frequency TEXT,
+  notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Spatial indexes for efficient proximity queries

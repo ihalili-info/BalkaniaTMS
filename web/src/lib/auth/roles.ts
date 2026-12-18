@@ -88,6 +88,16 @@ export const MODULES: AppModule[] = [
     roles: ALL,
   },
   {
+    // The office's route book (migration 0029): which run serves which
+    // customer, with site notes. Auto-plan can group orders by it.
+    id: "routes",
+    href: "/routes",
+    label: "Routes",
+    icon: "alt_route",
+    group: "Dispatch",
+    roles: ALL,
+  },
+  {
     id: "analytics",
     href: "/analytics",
     label: "Analytics",
