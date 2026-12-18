@@ -300,7 +300,7 @@ export function AutoPlanDialog({
         role="dialog"
         aria-modal="true"
         aria-label="Auto-plan loads"
-        className="fixed inset-x-3 top-[2vh] z-50 mx-auto flex max-h-[96vh] max-w-[100rem] flex-col overflow-hidden rounded-lg border border-hairline bg-surface shadow-pop"
+        className="fixed inset-x-3 top-[2vh] z-50 mx-auto flex max-h-[96vh] flex-col overflow-hidden rounded-lg border border-hairline bg-surface shadow-pop"
       >
         <header className="flex items-start justify-between gap-3 border-b border-hairline px-6 py-4">
           <div>
@@ -537,7 +537,7 @@ export function AutoPlanDialog({
               Nothing to group yet. Orders need coordinates first.
             </p>
           ) : (
-            <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_42rem] lg:items-start lg:gap-6">
+            <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(42rem,1fr)] lg:items-start lg:gap-6">
               {/* Group + order adjustments — the left pane from lg up, a
                   toggled full-width view below it. */}
               <div
